@@ -234,7 +234,7 @@ local utils = import '../lib/utils.libsonnet';
         )
         .addPanel(
           g.panel('Gate', 'Shows how long has it taken for a series to wait at the gate.') +
-          g.latencyPanel('thanos_bucket_store_series_gate_duration_seconds', thanos.store.dashboard.selector, thanos.store.dashboard.dimensions)
+          g.latencyPanel('thanos_bucket_store_series_gate_queries_duration_seconds', thanos.store.dashboard.selector, thanos.store.dashboard.dimensions)
         )
       )
       .addRow(
