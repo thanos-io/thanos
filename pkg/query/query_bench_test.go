@@ -241,6 +241,7 @@ func setupQuerySelect(t testutil.TB, totalSamples, totalSeries int, dedup bool) 
 		nil,
 		NoopSeriesStatsReporter,
 		1,
+		false,
 	)
 	return q, expectedSeries
 }

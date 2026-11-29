@@ -370,26 +370,27 @@ func (qapi *QueryAPI) parseLookbackDeltaParam(r *http.Request) (time.Duration, *
 	return time.Duration(0), nil
 }
 
-func (qapi *QueryAPI) parseDownsamplingParamMillis(r *http.Request, defaultVal time.Duration) (maxResolutionMillis int64, _ *api.ApiError) {
+func (qapi *QueryAPI) parseDownsamplingParamMillis(r *http.Request, defaultVal time.Duration) (maxResolutionMillis int64, allowCoarserResolution bool, _ *api.ApiError) {
 	maxSourceResolution := 0 * time.Second
 
 	val := r.FormValue(MaxSourceResolutionParam)
-	if qapi.enableAutodownsampling || (val == "auto") {
+	allowCoarserResolution = val == "auto" || (val == "" && qapi.enableAutodownsampling)
+	if allowCoarserResolution {
 		maxSourceResolution = defaultVal
 	}
 	if val != "" && val != "auto" {
 		var err error
 		maxSourceResolution, err = parseDuration(val)
 		if err != nil {
-			return 0, &api.ApiError{Typ: api.ErrorBadData, Err: errors.Wrapf(err, "'%s' parameter", MaxSourceResolutionParam)}
+			return 0, false, &api.ApiError{Typ: api.ErrorBadData, Err: errors.Wrapf(err, "'%s' parameter", MaxSourceResolutionParam)}
 		}
 	}
 
 	if maxSourceResolution < 0 {
-		return 0, &api.ApiError{Typ: api.ErrorBadData, Err: errors.Errorf("negative '%s' is not accepted. Try a positive integer", MaxSourceResolutionParam)}
+		return 0, false, &api.ApiError{Typ: api.ErrorBadData, Err: errors.Errorf("negative '%s' is not accepted. Try a positive integer", MaxSourceResolutionParam)}
 	}
 
-	return int64(maxSourceResolution / time.Millisecond), nil
+	return int64(maxSourceResolution / time.Millisecond), allowCoarserResolution, nil
 }
 
 func (qapi *QueryAPI) parsePartialResponseParam(r *http.Request, defaultEnablePartialResponse bool) (enablePartialResponse bool, _ *api.ApiError) {
@@ -541,7 +542,7 @@ func (qapi *QueryAPI) queryExplain(r *http.Request) (any, []error, *api.ApiError
 		return nil, nil, apiErr, func() {}
 	}
 
-	maxSourceResolution, apiErr := qapi.parseDownsamplingParamMillis(r, qapi.defaultInstantQueryMaxSourceResolution)
+	maxSourceResolution, allowCoarserResolution, apiErr := qapi.parseDownsamplingParamMillis(r, qapi.defaultInstantQueryMaxSourceResolution)
 	if apiErr != nil {
 		return nil, nil, apiErr, func() {}
 	}
@@ -579,10 +580,13 @@ func (qapi *QueryAPI) queryExplain(r *http.Request) (any, []error, *api.ApiError
 			false,
 			shardInfo,
 			query.NewAggregateStatsReporter(&seriesStats),
+			allowCoarserResolution,
 		)
 		remoteEndpoints := qapi.remoteEndpointsCreate(
 			replicaLabels,
 			enablePartialResponse,
+			maxSourceResolution,
+			allowCoarserResolution,
 		)
 		queryOpts := &engine.QueryOpts{
 			LookbackDeltaParam: lookbackDelta,
@@ -641,7 +645,7 @@ func (qapi *QueryAPI) query(r *http.Request) (any, []error, *api.ApiError, func(
 		return nil, nil, apiErr, func() {}
 	}
 
-	maxSourceResolution, apiErr := qapi.parseDownsamplingParamMillis(r, qapi.defaultInstantQueryMaxSourceResolution)
+	maxSourceResolution, allowCoarserResolution, apiErr := qapi.parseDownsamplingParamMillis(r, qapi.defaultInstantQueryMaxSourceResolution)
 	if apiErr != nil {
 		return nil, nil, apiErr, func() {}
 	}
@@ -687,10 +691,13 @@ func (qapi *QueryAPI) query(r *http.Request) (any, []error, *api.ApiError, func(
 			false,
 			shardInfo,
 			query.NewAggregateStatsReporter(&seriesStats),
+			allowCoarserResolution,
 		)
 		remoteEndpoints := qapi.remoteEndpointsCreate(
 			replicaLabels,
 			enablePartialResponse,
+			maxSourceResolution,
+			allowCoarserResolution,
 		)
 		queryOpts := &engine.QueryOpts{
 			LookbackDeltaParam: lookbackDelta,
@@ -830,7 +837,7 @@ func (qapi *QueryAPI) queryRangeExplain(r *http.Request) (any, []error, *api.Api
 	}
 
 	// If no max_source_resolution is specified fit at least 5 samples between steps.
-	maxSourceResolution, apiErr := qapi.parseDownsamplingParamMillis(r, step/5)
+	maxSourceResolution, allowCoarserResolution, apiErr := qapi.parseDownsamplingParamMillis(r, step/5)
 	if apiErr != nil {
 		return nil, nil, apiErr, func() {}
 	}
@@ -873,10 +880,13 @@ func (qapi *QueryAPI) queryRangeExplain(r *http.Request) (any, []error, *api.Api
 			false,
 			shardInfo,
 			query.NewAggregateStatsReporter(&seriesStats),
+			allowCoarserResolution,
 		)
 		remoteEndpoints := qapi.remoteEndpointsCreate(
 			replicaLabels,
 			enablePartialResponse,
+			maxSourceResolution,
+			allowCoarserResolution,
 		)
 		queryOpts := &engine.QueryOpts{
 			LookbackDeltaParam: lookbackDelta,
@@ -956,7 +966,7 @@ func (qapi *QueryAPI) queryRange(r *http.Request) (any, []error, *api.ApiError, 
 	}
 
 	// If no max_source_resolution is specified fit at least 5 samples between steps.
-	maxSourceResolution, apiErr := qapi.parseDownsamplingParamMillis(r, step/5)
+	maxSourceResolution, allowCoarserResolution, apiErr := qapi.parseDownsamplingParamMillis(r, step/5)
 	if apiErr != nil {
 		return nil, nil, apiErr, func() {}
 	}
@@ -1006,10 +1016,13 @@ func (qapi *QueryAPI) queryRange(r *http.Request) (any, []error, *api.ApiError, 
 			false,
 			shardInfo,
 			query.NewAggregateStatsReporter(&seriesStats),
+			allowCoarserResolution,
 		)
 		remoteEndpoints := qapi.remoteEndpointsCreate(
 			replicaLabels,
 			enablePartialResponse,
+			maxSourceResolution,
+			allowCoarserResolution,
 		)
 		queryOpts := &engine.QueryOpts{
 			LookbackDeltaParam: lookbackDelta,
@@ -1121,6 +1134,7 @@ func (qapi *QueryAPI) labelValues(r *http.Request) (any, []error, *api.ApiError,
 		true,
 		nil,
 		query.NoopSeriesStatsReporter,
+		false,
 	).Querier(timestamp.FromTime(start), timestamp.FromTime(end))
 	if err != nil {
 		return nil, nil, &api.ApiError{Typ: api.ErrorExec, Err: err}, func() {}
@@ -1227,6 +1241,7 @@ func (qapi *QueryAPI) series(r *http.Request) (any, []error, *api.ApiError, func
 		true,
 		nil,
 		query.NoopSeriesStatsReporter,
+		false,
 	).Querier(timestamp.FromTime(start), timestamp.FromTime(end))
 	if err != nil {
 		return nil, nil, &api.ApiError{Typ: api.ErrorExec, Err: err}, func() {}
@@ -1300,6 +1315,7 @@ func (qapi *QueryAPI) labelNames(r *http.Request) (any, []error, *api.ApiError, 
 		true,
 		nil,
 		query.NoopSeriesStatsReporter,
+		false,
 	).Querier(timestamp.FromTime(start), timestamp.FromTime(end))
 	if err != nil {
 		return nil, nil, &api.ApiError{Typ: api.ErrorExec, Err: err}, func() {}

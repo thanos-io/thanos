@@ -60,6 +60,7 @@ func NewAggregateStatsReporter(stats *[]storepb.SeriesStatsCounter) seriesStatsR
 // When the replicaLabels argument is not empty it overwrites the global replicaLabels flag. This allows specifying
 // replicaLabels at query time.
 // maxResolutionMillis controls downsampling resolution that is allowed (specified in milliseconds).
+// allowCoarserResolution permits falling back to coarser data when the preferred resolution is unavailable.
 // partialResponse controls `partialResponseDisabled` option of StoreAPI and partial response behavior of proxy.
 type QueryableCreator func(
 	deduplicate bool,
@@ -70,6 +71,7 @@ type QueryableCreator func(
 	skipChunks bool,
 	shardInfo *storepb.ShardInfo,
 	seriesStatsReporter seriesStatsReporter,
+	allowCoarserResolution bool,
 ) storage.Queryable
 
 // NewQueryableCreator creates QueryableCreator.
@@ -94,17 +96,19 @@ func NewQueryableCreator(
 		skipChunks bool,
 		shardInfo *storepb.ShardInfo,
 		seriesStatsReporter seriesStatsReporter,
+		allowCoarserResolution bool,
 	) storage.Queryable {
 		return &queryable{
-			logger:              logger,
-			deduplicationFunc:   deduplicationFunc,
-			replicaLabels:       replicaLabels,
-			storeDebugMatchers:  storeDebugMatchers,
-			proxy:               proxy,
-			deduplicate:         deduplicate,
-			maxResolutionMillis: maxResolutionMillis,
-			partialResponse:     partialResponse,
-			skipChunks:          skipChunks,
+			logger:                 logger,
+			deduplicationFunc:      deduplicationFunc,
+			replicaLabels:          replicaLabels,
+			storeDebugMatchers:     storeDebugMatchers,
+			proxy:                  proxy,
+			deduplicate:            deduplicate,
+			maxResolutionMillis:    maxResolutionMillis,
+			allowCoarserResolution: allowCoarserResolution,
+			partialResponse:        partialResponse,
+			skipChunks:             skipChunks,
 			gateProviderFn: func() gate.Gate {
 				return gf.New()
 			},
@@ -126,6 +130,7 @@ type queryable struct {
 	deduplicate             bool
 	maxResolutionMillis     int64
 	partialResponse         bool
+	allowCoarserResolution  bool
 	skipChunks              bool
 	gateProviderFn          func() gate.Gate
 	maxConcurrentSelects    int
@@ -137,7 +142,7 @@ type queryable struct {
 
 // Querier returns a new storage querier against the underlying proxy store API.
 func (q *queryable) Querier(mint, maxt int64) (storage.Querier, error) {
-	return newQuerier(q.logger, mint, maxt, q.deduplicationFunc, q.replicaLabels, q.storeDebugMatchers, q.proxy, q.deduplicate, q.maxResolutionMillis, q.partialResponse, q.skipChunks, q.gateProviderFn(), q.selectTimeout, q.shardInfo, q.seriesStatsReporter, q.seriesResponseBatchSize), nil
+	return newQuerier(q.logger, mint, maxt, q.deduplicationFunc, q.replicaLabels, q.storeDebugMatchers, q.proxy, q.deduplicate, q.maxResolutionMillis, q.partialResponse, q.skipChunks, q.gateProviderFn(), q.selectTimeout, q.shardInfo, q.seriesStatsReporter, q.seriesResponseBatchSize, q.allowCoarserResolution), nil
 }
 
 type querier struct {
@@ -150,6 +155,7 @@ type querier struct {
 	deduplicate             bool
 	maxResolutionMillis     int64
 	partialResponseStrategy storepb.PartialResponseStrategy
+	allowCoarserResolution  bool
 	skipChunks              bool
 	selectGate              gate.Gate
 	selectTimeout           time.Duration
@@ -177,6 +183,7 @@ func newQuerier(
 	shardInfo *storepb.ShardInfo,
 	seriesStatsReporter seriesStatsReporter,
 	seriesResponseBatchSize int,
+	allowCoarserResolution bool,
 ) *querier {
 	if logger == nil {
 		logger = log.NewNopLogger()
@@ -199,6 +206,7 @@ func newQuerier(
 		proxy:                   proxy,
 		deduplicate:             deduplicate,
 		maxResolutionMillis:     maxResolutionMillis,
+		allowCoarserResolution:  allowCoarserResolution,
 		partialResponseStrategy: partialResponseStrategy,
 		skipChunks:              skipChunks,
 		shardInfo:               shardInfo,
@@ -378,6 +386,7 @@ func (q *querier) selectFn(ctx context.Context, hints *storage.SelectHints, ms .
 		Limit:                   int64(hints.Limit),
 		Matchers:                sms,
 		MaxResolutionWindow:     maxResolutionMillis,
+		AllowCoarserResolution:  q.allowCoarserResolution,
 		Aggregates:              aggrs,
 		ShardInfo:               q.shardInfo,
 		PartialResponseStrategy: q.partialResponseStrategy,
