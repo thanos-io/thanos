@@ -38,9 +38,9 @@ func TestRemoteQueryGRPCDownsamplingStoreRequests(t *testing.T) {
 	go func() { _ = server.Serve(listener) }()
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
-	conn, err := grpc.DialContext(ctx, "bufnet",
+	conn, err := grpc.NewClient("passthrough:///bufnet",
 		grpc.WithContextDialer(func(context.Context, string) (net.Conn, error) { return listener.Dial() }),
-		grpc.WithTransportCredentials(insecure.NewCredentials()), grpc.WithBlock())
+		grpc.WithTransportCredentials(insecure.NewCredentials()))
 	testutil.Ok(t, err)
 	t.Cleanup(func() { testutil.Ok(t, conn.Close()) })
 	client := query.NewClient(querypb.NewQueryClient(conn), "bufnet", nil)
