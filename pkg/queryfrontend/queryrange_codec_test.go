@@ -20,6 +20,28 @@ import (
 	"github.com/thanos-io/thanos/pkg/compact"
 )
 
+func TestResolutionRoundTrip(t *testing.T) {
+	for name, codec := range map[string]queryrange.Codec{
+		"range": NewThanosQueryRangeCodec(false), "instant": NewThanosQueryInstantCodec(false, nil),
+	} {
+		for input, want := range map[string]string{"": "", "0s": "0", "5m": "300", "auto": "auto"} {
+			t.Run(name+"/"+input, func(t *testing.T) {
+				u := "/?start=0&end=300&time=300&step=10"
+				if input != "" {
+					u += "&max_source_resolution=" + input
+				}
+				r, err := http.NewRequest(http.MethodGet, u, nil)
+				testutil.Ok(t, err)
+				req, err := codec.DecodeRequest(t.Context(), r, nil)
+				testutil.Ok(t, err)
+				out, err := codec.EncodeRequest(t.Context(), req)
+				testutil.Ok(t, err)
+				testutil.Equals(t, want, out.FormValue(queryv1.MaxSourceResolutionParam))
+			})
+		}
+	}
+}
+
 func TestQueryRangeCodec_DecodeRequest(t *testing.T) {
 	for _, tc := range []struct {
 		name            string

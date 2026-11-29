@@ -334,6 +334,7 @@ func (s *ProxyStore) Series(originalRequest *storepb.SeriesRequest, seriesSrv st
 		Matchers:                storeMatchers,
 		Aggregates:              originalRequest.Aggregates,
 		MaxResolutionWindow:     originalRequest.MaxResolutionWindow,
+		AllowCoarserResolution:  originalRequest.AllowCoarserResolution,
 		SkipChunks:              originalRequest.SkipChunks,
 		QueryHints:              originalRequest.QueryHints,
 		PartialResponseDisabled: originalRequest.PartialResponseDisabled,

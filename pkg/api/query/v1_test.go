@@ -146,7 +146,7 @@ func TestQueryFactoryExperimentalFunctions(t *testing.T) {
 				context.Background(),
 				tc.engineType,
 				storage.QueryableFunc(func(_, _ int64) (storage.Querier, error) { return storage.NoopQuerier(), nil }),
-				emptyRemoteEndpointsCreate(nil, false),
+				emptyRemoteEndpointsCreate(nil, false, 0, false),
 				planOrQuery{query: tc.expr},
 				&engine.QueryOpts{},
 				now,
@@ -160,7 +160,7 @@ func TestQueryFactoryExperimentalFunctions(t *testing.T) {
 				context.Background(),
 				tc.engineType,
 				storage.QueryableFunc(func(_, _ int64) (storage.Querier, error) { return storage.NoopQuerier(), nil }),
-				emptyRemoteEndpointsCreate(nil, false),
+				emptyRemoteEndpointsCreate(nil, false, 0, false),
 				planOrQuery{query: tc.expr},
 				&engine.QueryOpts{},
 				now.Add(-time.Minute),
@@ -219,7 +219,6 @@ var (
 		func() []query.Client { return nil },
 		nil,
 		timeout,
-		true,
 		true,
 	)
 )
@@ -1651,7 +1650,7 @@ func TestParseDownsamplingParamMillis(t *testing.T) {
 		r := http.Request{PostForm: v}
 
 		// If no max_source_resolution is specified fit at least 5 samples between steps.
-		maxResMillis, _ := api.parseDownsamplingParamMillis(&r, test.step/5)
+		maxResMillis, _, _ := api.parseDownsamplingParamMillis(&r, test.step/5)
 		if test.fail == false {
 			testutil.Assert(t, maxResMillis == test.result, "case %v: expected %v to be equal to %v", i, maxResMillis, test.result)
 		} else {
