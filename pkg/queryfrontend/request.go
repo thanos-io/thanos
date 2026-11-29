@@ -53,6 +53,7 @@ type ThanosQueryRangeRequest struct {
 	Dedup               bool
 	PartialResponse     bool
 	AutoDownsampling    bool
+	ExplicitRaw         bool // Preserve an explicit zero when forwarding to Query.
 	MaxSourceResolution int64
 	ReplicaLabels       []string
 	StoreMatchers       [][]*labels.Matcher
@@ -165,6 +166,7 @@ type ThanosQueryInstantRequest struct {
 	Dedup               bool
 	PartialResponse     bool
 	AutoDownsampling    bool
+	ExplicitRaw         bool // Preserve an explicit zero when forwarding to Query.
 	MaxSourceResolution int64
 	ReplicaLabels       []string
 	StoreMatchers       [][]*labels.Matcher

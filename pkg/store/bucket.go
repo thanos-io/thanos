@@ -1070,6 +1070,7 @@ type blockSeriesClient struct {
 
 	mint           int64
 	maxt           int64
+	boundedChunks  bool
 	seriesLimit    int
 	indexr         *bucketIndexReader
 	chunkr         *bucketChunkReader
@@ -1413,6 +1414,29 @@ OUTER:
 		if err := b.chunkr.load(b.ctx, b.entries, b.loadAggregates, b.calculateChunkHash, b.bytesLimiter, b.tenant); err != nil {
 			return errors.Wrap(err, "load chunks")
 		}
+		if b.boundedChunks {
+			entries := b.entries[:0]
+			for _, entry := range b.entries {
+				if err := b.ctx.Err(); err != nil {
+					return err
+				}
+				chks := entry.chks[:0]
+				for _, chk := range entry.chks {
+					ok, err := boundAggrChunk(&chk, b.mint, b.maxt, b.calculateChunkHash)
+					if err != nil {
+						return errors.Wrap(err, "bound chunk to query window")
+					}
+					if ok {
+						chks = append(chks, chk)
+					}
+				}
+				entry.chks = chks
+				if len(chks) > 0 {
+					entries = append(entries, entry)
+				}
+			}
+			b.entries = entries
+		}
 	}
 
 	return nil
@@ -1633,18 +1657,26 @@ func (s *BucketStore) Series(req *storepb.SeriesRequest, seriesSrv storepb.Store
 		// when fetching expanded postings.
 		sortedBlockMatchers := newSortedMatchers(blockMatchers)
 
-		blocks := bs.getFor(req.MinTime, req.MaxTime, req.MaxResolutionWindow, reqBlockMatchers)
+		queries := bs.getForQuery(req.MinTime, req.MaxTime, req.MaxResolutionWindow, req.AllowCoarserResolution, reqBlockMatchers)
 
 		if s.debugLogging {
+			blocks := make([]*bucketBlock, 0, len(queries))
+			for _, q := range queries {
+				blocks = append(blocks, q.block)
+			}
 			debugFoundBlockSetOverview(logger, req.MinTime, req.MaxTime, req.MaxResolutionWindow, bs.labels, blocks)
 		}
 
-		for _, b := range blocks {
-			blk := b
+		queriedBlocks := make(map[*bucketBlock]struct{}, len(queries))
+		for _, q := range queries {
+			blk := q.block
 
 			if s.enableSeriesResponseHints {
-				// Keep track of queried blocks.
-				resHints.AddQueriedBlock(blk.meta.ULID)
+				// A block can serve several disjoint windows. Report it only once.
+				if _, ok := queriedBlocks[blk]; !ok {
+					resHints.AddQueriedBlock(blk.meta.ULID)
+					queriedBlocks[blk] = struct{}{}
+				}
 			}
 
 			shardMatcher := req.ShardInfo.Matcher(&s.buffers)
@@ -1675,6 +1707,8 @@ func (s *BucketStore) Series(req *storepb.SeriesRequest, seriesSrv storepb.Store
 				tenant,
 			)
 
+			blockClient.mint, blockClient.maxt = q.mint, q.maxt
+			blockClient.boundedChunks = q.bounded
 			defer blockClient.Close()
 
 			g.Go(func() error {
@@ -2408,6 +2442,94 @@ func (s *bucketBlockSet) getFor(mint, maxt, maxResolutionMillis int64, blockMatc
 		bs = append(bs, s.getFor(start, maxt, s.resolutions[i+1], blockMatchers)...)
 	}
 	return bs
+}
+
+// bucketBlockQuery selects an inclusive sample interval from a block. Block metadata,
+// unlike Store API query bounds, uses half-open intervals.
+// bounded is false on the legacy strict path, which deliberately returns whole chunks.
+type bucketBlockQuery struct {
+	block      *bucketBlock
+	mint, maxt int64
+	bounded    bool
+}
+
+// getForQuery keeps the strict selection path unchanged unless coarser fallback
+// is requested. Fallback is based on block coverage, not individual series: a
+// missing series within an otherwise covered block does not trigger fallback.
+func (s *bucketBlockSet) getForQuery(mint, maxt, maxResolutionMillis int64, allowCoarser bool, blockMatchers []*labels.Matcher) []bucketBlockQuery {
+	if !allowCoarser {
+		blocks := s.getFor(mint, maxt, maxResolutionMillis, blockMatchers)
+		var queries []bucketBlockQuery
+		for _, b := range blocks {
+			queries = append(queries, bucketBlockQuery{block: b, mint: mint, maxt: maxt})
+		}
+		return queries
+	}
+	if mint > maxt {
+		return nil
+	}
+
+	s.mtx.RLock()
+	defer s.mtx.RUnlock()
+
+	// Prefer the same resolutions as strict selection (coarsest acceptable,
+	// then finer). Only afterwards try successively coarser fallback levels.
+	order := make([]int, 0, len(s.resolutions))
+	for i, res := range s.resolutions {
+		if res <= maxResolutionMillis {
+			order = append(order, i)
+		}
+	}
+	for i := len(s.resolutions) - 1; i >= 0; i-- {
+		if s.resolutions[i] > maxResolutionMillis {
+			order = append(order, i)
+		}
+	}
+
+	type interval struct{ mint, maxt int64 }
+	gaps := []interval{{mint, maxt}}
+	var queries []bucketBlockQuery
+	for _, i := range order {
+		// Filter hints before computing coverage. Excluded blocks must not hide
+		// data in the other resolution levels.
+		var blocks []*bucketBlock
+		for _, b := range s.blocks[i] {
+			if b.meta.MinTime < b.meta.MaxTime && (len(blockMatchers) == 0 || b.matchRelabelLabels(blockMatchers)) {
+				blocks = append(blocks, b)
+			}
+		}
+		var remaining []interval
+		for _, gap := range gaps {
+			start := gap.mint
+			for _, b := range blocks {
+				if b.meta.MaxTime <= gap.mint {
+					continue
+				}
+				if b.meta.MinTime > gap.maxt {
+					break
+				}
+				queries = append(queries, bucketBlockQuery{
+					block: b, mint: max(gap.mint, b.meta.MinTime), maxt: min(gap.maxt, b.meta.MaxTime-1), bounded: true,
+				})
+				if b.meta.MinTime > start {
+					remaining = append(remaining, interval{start, b.meta.MinTime - 1})
+				}
+				// Overlapping/nested blocks must not move coverage backwards.
+				start = max(start, b.meta.MaxTime)
+			}
+			if start <= gap.maxt {
+				remaining = append(remaining, interval{start, gap.maxt})
+			}
+		}
+		gaps = remaining
+		if len(gaps) == 0 {
+			break
+		}
+	}
+	sort.SliceStable(queries, func(i, j int) bool {
+		return queries[i].mint < queries[j].mint
+	})
+	return queries
 }
 
 // labelMatchers verifies whether the block set matches the given matchers and returns a new

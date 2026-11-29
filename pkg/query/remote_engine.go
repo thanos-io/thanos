@@ -34,6 +34,8 @@ import (
 type RemoteEndpointsCreator func(
 	replicaLabels []string,
 	partialResponse bool,
+	maxResolutionMillis int64,
+	allowCoarserResolution bool,
 ) api.RemoteEndpoints
 
 func NewRemoteEndpointsCreator(
@@ -42,14 +44,20 @@ func NewRemoteEndpointsCreator(
 	partitionLabels []string,
 	timeout time.Duration,
 	queryDistributedWithOverlappingInterval bool,
-	autoDownsample bool,
 ) RemoteEndpointsCreator {
 	return func(
 		replicaLabels []string,
 		partialResponse bool,
+		maxResolutionMillis int64,
+		allowCoarserResolution bool,
 	) api.RemoteEndpoints {
+		mode := querypb.ResolutionMode_explicit
+		if allowCoarserResolution {
+			mode = querypb.ResolutionMode_auto
+		}
 		return NewRemoteEndpoints(logger, getEndpoints, Opts{
-			AutoDownsample:                          autoDownsample,
+			MaxResolutionMillis:                     maxResolutionMillis,
+			ResolutionMode:                          mode,
 			PartialResponse:                         partialResponse,
 			ReplicaLabels:                           replicaLabels,
 			PartitionLabels:                         partitionLabels,
@@ -61,7 +69,8 @@ func NewRemoteEndpointsCreator(
 
 // Opts are the options for a PromQL query.
 type Opts struct {
-	AutoDownsample                          bool
+	MaxResolutionMillis                     int64
+	ResolutionMode                          querypb.ResolutionMode
 	ReplicaLabels                           []string
 	PartitionLabels                         []string
 	Timeout                                 time.Duration
@@ -332,10 +341,9 @@ func (r *remoteQuery) Exec(ctx context.Context) *promql.Result {
 		"request_id":             requestID,
 	})
 
-	var maxResolution int64
-	if r.opts.AutoDownsample {
-		maxResolution = int64(r.interval.Seconds() / 5)
-	}
+	// Preserve the caller's preferred resolution and auto intent, including for
+	// instant queries and distributed subqueries with a different interval.
+	maxResolution := r.opts.MaxResolutionMillis / 1000
 	plan, err := querypb.NewJSONEncodedPlan(r.plan)
 	if err != nil {
 		level.Warn(r.logger).Log("msg", "Failed to encode query plan", "err", err)
@@ -354,6 +362,7 @@ func (r *remoteQuery) Exec(ctx context.Context) *promql.Result {
 			ReplicaLabels:         r.opts.ReplicaLabels,
 			MaxResolutionSeconds:  maxResolution,
 			EnableDedup:           true,
+			ResolutionMode:        r.opts.ResolutionMode,
 			ResponseBatchSize:     store.DefaultResponseBatchSize,
 		}
 
@@ -433,6 +442,7 @@ func (r *remoteQuery) Exec(ctx context.Context) *promql.Result {
 		ReplicaLabels:         r.opts.ReplicaLabels,
 		MaxResolutionSeconds:  maxResolution,
 		EnableDedup:           true,
+		ResolutionMode:        r.opts.ResolutionMode,
 		ResponseBatchSize:     store.DefaultResponseBatchSize,
 	}
 	qry, err := r.client.QueryRange(qctx, request)
