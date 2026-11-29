@@ -40,7 +40,7 @@ func TestGRPCQueryAPIWithQueryPlan(t *testing.T) {
 	reg := prometheus.NewRegistry()
 	proxy := store.NewProxyStore(logger, reg, func() []store.Client { return nil }, component.Store, labels.EmptyLabels(), 1*time.Minute, store.LazyRetrieval)
 	queryableCreator := query.NewQueryableCreator(logger, reg, proxy, 1, 1*time.Minute, dedup.AlgorithmPenalty, 1)
-	remoteEndpointsCreator := query.NewRemoteEndpointsCreator(logger, func() []query.Client { return nil }, nil, 1*time.Minute, true, true)
+	remoteEndpointsCreator := query.NewRemoteEndpointsCreator(logger, func() []query.Client { return nil }, nil, 1*time.Minute, true)
 	lookbackDeltaFunc := func(i int64) time.Duration { return 5 * time.Minute }
 	api := NewGRPCAPI(time.Now, nil, queryableCreator, remoteEndpointsCreator, queryFactory, querypb.EngineType_thanos, lookbackDeltaFunc, 0)
 
@@ -86,7 +86,7 @@ func TestGRPCQueryAPIErrorHandling(t *testing.T) {
 	reg := prometheus.NewRegistry()
 	proxy := store.NewProxyStore(logger, reg, func() []store.Client { return nil }, component.Store, labels.EmptyLabels(), 1*time.Minute, store.LazyRetrieval)
 	queryableCreator := query.NewQueryableCreator(logger, reg, proxy, 1, 1*time.Minute, dedup.AlgorithmPenalty, 1)
-	remoteEndpointsCreator := query.NewRemoteEndpointsCreator(logger, func() []query.Client { return nil }, nil, 1*time.Minute, true, true)
+	remoteEndpointsCreator := query.NewRemoteEndpointsCreator(logger, func() []query.Client { return nil }, nil, 1*time.Minute, true)
 	lookbackDeltaFunc := func(i int64) time.Duration { return 5 * time.Minute }
 	tests := []struct {
 		name         string
@@ -299,7 +299,7 @@ func benchmarkQueryGRPCBatching(b *testing.B, seriesCount int, batchSize int64) 
 	reg := prometheus.NewRegistry()
 	proxy := store.NewProxyStore(logger, reg, func() []store.Client { return nil }, component.Store, labels.EmptyLabels(), 1*time.Minute, store.LazyRetrieval)
 	queryableCreator := query.NewQueryableCreator(logger, reg, proxy, 1, 1*time.Minute, dedup.AlgorithmPenalty, 1)
-	remoteEndpointsCreator := query.NewRemoteEndpointsCreator(logger, func() []query.Client { return nil }, nil, 1*time.Minute, true, true)
+	remoteEndpointsCreator := query.NewRemoteEndpointsCreator(logger, func() []query.Client { return nil }, nil, 1*time.Minute, true)
 	lookbackDeltaFunc := func(i int64) time.Duration { return 5 * time.Minute }
 
 	qc := queryCreatorStub{result: makeVector(seriesCount)}
@@ -347,7 +347,7 @@ func benchmarkQueryRangeGRPCBatching(b *testing.B, seriesCount, samplesPerSeries
 	reg := prometheus.NewRegistry()
 	proxy := store.NewProxyStore(logger, reg, func() []store.Client { return nil }, component.Store, labels.EmptyLabels(), 1*time.Minute, store.LazyRetrieval)
 	queryableCreator := query.NewQueryableCreator(logger, reg, proxy, 1, 1*time.Minute, dedup.AlgorithmPenalty, 1)
-	remoteEndpointsCreator := query.NewRemoteEndpointsCreator(logger, func() []query.Client { return nil }, nil, 1*time.Minute, true, true)
+	remoteEndpointsCreator := query.NewRemoteEndpointsCreator(logger, func() []query.Client { return nil }, nil, 1*time.Minute, true)
 	lookbackDeltaFunc := func(i int64) time.Duration { return 5 * time.Minute }
 
 	qc := queryCreatorStub{result: makeMatrix(seriesCount, samplesPerSeries)}
@@ -402,7 +402,7 @@ func TestGRPCQueryAPIMaxResolutionConversion(t *testing.T) {
 		store.EagerRetrieval,
 	)
 	queryableCreator := query.NewQueryableCreator(logger, reg, proxy, 1, 1*time.Minute, dedup.AlgorithmPenalty, 1)
-	remoteEndpointsCreator := query.NewRemoteEndpointsCreator(logger, func() []query.Client { return nil }, nil, 1*time.Minute, true, true)
+	remoteEndpointsCreator := query.NewRemoteEndpointsCreator(logger, func() []query.Client { return nil }, nil, 1*time.Minute, true)
 	lookbackDeltaFunc := func(i int64) time.Duration { return 5 * time.Minute }
 	grpcAPI := NewGRPCAPI(time.Now, nil, queryableCreator, remoteEndpointsCreator, queryFactory, querypb.EngineType_thanos, lookbackDeltaFunc, 0)
 
@@ -414,9 +414,11 @@ func TestGRPCQueryAPIMaxResolutionConversion(t *testing.T) {
 			IntervalSeconds:      10,
 			EndTimeSeconds:       300,
 			MaxResolutionSeconds: resolutionSeconds,
+			ResolutionMode:       querypb.ResolutionMode_auto,
 		}, newQueryRangeServer(context.Background()))
 		testutil.Ok(t, err)
 		testutil.Equals(t, expectedMillis, captureStore.capturedMaxResolution)
+		testutil.Equals(t, true, captureStore.capturedAllowCoarserResolution)
 	})
 
 	t.Run("Query", func(t *testing.T) {
@@ -424,18 +426,24 @@ func TestGRPCQueryAPIMaxResolutionConversion(t *testing.T) {
 		err := grpcAPI.Query(&querypb.QueryRequest{
 			Query:                "metric",
 			MaxResolutionSeconds: resolutionSeconds,
+			ResolutionMode:       querypb.ResolutionMode_auto,
 		}, newQueryServer(context.Background()))
 		testutil.Ok(t, err)
 		testutil.Equals(t, expectedMillis, captureStore.capturedMaxResolution)
+		testutil.Equals(t, true, captureStore.capturedAllowCoarserResolution)
 	})
 }
 
 type resolutionCapturingStore struct {
 	storepb.UnimplementedStoreServer
-	capturedMaxResolution int64
+	capturedMaxResolution          int64
+	capturedAllowCoarserResolution bool
+	requests                       int
 }
 
 func (s *resolutionCapturingStore) Series(req *storepb.SeriesRequest, _ storepb.Store_SeriesServer) error {
 	s.capturedMaxResolution = req.MaxResolutionWindow
+	s.capturedAllowCoarserResolution = req.AllowCoarserResolution
+	s.requests++
 	return nil
 }

@@ -88,9 +88,6 @@ func (t thanosCacheKeyGenerator) GenerateCacheKeyAlternatives(userID string, r q
 }
 
 func (t thanosCacheKeyGenerator) generateQueryRangeCacheKey(userID string, tr *ThanosQueryRangeRequest, step, splitInterval, currentInterval int64) string {
-	i := 0
-	for ; i < len(t.resolutions) && t.resolutions[i] > tr.MaxSourceResolution; i++ {
-	}
 	shardInfoKey := generateShardInfoKey(tr)
 	replicaLabels := append([]string(nil), tr.ReplicaLabels...)
 	sort.Strings(replicaLabels)
@@ -99,7 +96,21 @@ func (t thanosCacheKeyGenerator) generateQueryRangeCacheKey(userID string, tr *T
 	buf.Reset()
 	buf.Grow(len(userID) + len(tr.Query) + len(shardInfoKey) + len(tr.Engine) + cacheKeyReplicaLabelsLen(replicaLabels) + 64)
 
-	buf.WriteString("fe:")
+	// Omission can enable auto downsampling on the downstream Querier. Never
+	// reuse results across omitted, auto and explicit resolution policies.
+	preferred := tr.MaxSourceResolution
+	switch {
+	case tr.AutoDownsampling:
+		buf.WriteString("fe-auto:")
+	case tr.ExplicitRaw || tr.MaxSourceResolution != 0:
+		buf.WriteString("fe-explicit:")
+	default:
+		buf.WriteString("fe-default:")
+		preferred = tr.Step / 5
+	}
+	i := 0
+	for ; i < len(t.resolutions) && t.resolutions[i] > preferred; i++ {
+	}
 	buf.WriteString(userID)
 	buf.WriteByte(':')
 	buf.WriteString(tr.Query)
