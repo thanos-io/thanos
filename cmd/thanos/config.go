@@ -7,6 +7,7 @@
 package main
 
 import (
+	"context"
 	"net/url"
 	"strconv"
 	"strings"
@@ -28,6 +29,7 @@ import (
 	"github.com/thanos-io/thanos/pkg/extgrpc"
 	"github.com/thanos-io/thanos/pkg/extgrpc/snappy"
 	"github.com/thanos-io/thanos/pkg/extkingpin"
+	"github.com/thanos-io/thanos/pkg/logutil"
 	"github.com/thanos-io/thanos/pkg/shipper"
 	"github.com/thanos-io/thanos/pkg/tls"
 )
@@ -362,13 +364,13 @@ func (gml *goMemLimitConfig) registerFlag(cmd extkingpin.FlagClause) *goMemLimit
 		Default("0.9").FloatVar(&gml.memlimitRatio)
 
 	cmd.Flag("auto-gomemlimit.refresh-interval",
-		"Interval at which the detected maximum container or system memory is refreshed and GOMEMLIMIT is reapplied if it has changed. Useful when the container memory limit can be resized in place. 0 disables refreshing.").
-		Default("0").DurationVar(&gml.memlimitRefresh)
+		"Interval at which to re-detect the container or system memory limit and update GOMEMLIMIT accordingly. Useful when the limit can change at runtime, e.g. with a Vertical Pod Autoscaler. Set to 0 to detect the limit only once at startup. Note that a downward change in the limit can cause a temporary increase in garbage collection activity. Only used when --enable-auto-gomemlimit is set.").
+		Default("0s").DurationVar(&gml.memlimitRefresh)
 
 	return gml
 }
 
-func configureGoAutoMemLimit(common goMemLimitConfig) (int64, error) {
+func configureGoAutoMemLimit(logger log.Logger, common goMemLimitConfig) (int64, error) {
 	var (
 		err    error
 		limits int64 = -1
@@ -391,7 +393,8 @@ func configureGoAutoMemLimit(common goMemLimitConfig) (int64, error) {
 					memlimit.FromSystem,
 				),
 			),
-			memlimit.WithRefreshInterval(common.memlimitRefresh),
+			memlimit.WithRefreshInterval(context.Background(), common.memlimitRefresh),
+			memlimit.WithLogger(logutil.GoKitLogToSlog(log.With(logger, "component", "automemlimit"))),
 		)
 		if err != nil {
 			return -1, errors.Wrap(err, "Failed to set GOMEMLIMIT automatically")

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/efficientgo/core/testutil"
+	"github.com/go-kit/log"
 )
 
 func TestConfigureGoAutoMemLimitValidation(t *testing.T) {
@@ -50,7 +51,7 @@ func TestConfigureGoAutoMemLimitValidation(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := configureGoAutoMemLimit(tc.config)
+			_, err := configureGoAutoMemLimit(log.NewNopLogger(), tc.config)
 			if tc.wantErr {
 				testutil.NotOk(t, err)
 			} else {

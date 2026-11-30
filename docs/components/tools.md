@@ -34,12 +34,15 @@ Flags:
       --auto-gomemlimit.ratio=0.9
                            The ratio of reserved GOMEMLIMIT memory to the
                            detected maximum container or system memory.
-      --auto-gomemlimit.refresh-interval=0
-                           Interval at which the detected maximum container
-                           or system memory is refreshed and GOMEMLIMIT
-                           is reapplied if it has changed. Useful when the
-                           container memory limit can be resized in place.
-                           0 disables refreshing.
+      --auto-gomemlimit.refresh-interval=0s
+                           Interval at which to re-detect the container
+                           or system memory limit and update GOMEMLIMIT
+                           accordingly. Useful when the limit can change at
+                           runtime, e.g. with a Vertical Pod Autoscaler.
+                           Set to 0 to detect the limit only once at startup.
+                           Note that a downward change in the limit can cause a
+                           temporary increase in garbage collection activity.
+                           Only used when --enable-auto-gomemlimit is set.
 
 Subcommands:
 tools bucket verify [<flags>]
@@ -171,12 +174,15 @@ Flags:
       --auto-gomemlimit.ratio=0.9
                            The ratio of reserved GOMEMLIMIT memory to the
                            detected maximum container or system memory.
-      --auto-gomemlimit.refresh-interval=0
-                           Interval at which the detected maximum container
-                           or system memory is refreshed and GOMEMLIMIT
-                           is reapplied if it has changed. Useful when the
-                           container memory limit can be resized in place.
-                           0 disables refreshing.
+      --auto-gomemlimit.refresh-interval=0s
+                           Interval at which to re-detect the container
+                           or system memory limit and update GOMEMLIMIT
+                           accordingly. Useful when the limit can change at
+                           runtime, e.g. with a Vertical Pod Autoscaler.
+                           Set to 0 to detect the limit only once at startup.
+                           Note that a downward change in the limit can cause a
+                           temporary increase in garbage collection activity.
+                           Only used when --enable-auto-gomemlimit is set.
       --objstore.config-file=<file-path>
                            Path to YAML file that contains object
                            store configuration. See format details:
@@ -286,12 +292,16 @@ Flags:
       --auto-gomemlimit.ratio=0.9
                                 The ratio of reserved GOMEMLIMIT memory to the
                                 detected maximum container or system memory.
-      --auto-gomemlimit.refresh-interval=0
-                                Interval at which the detected maximum container
-                                or system memory is refreshed and GOMEMLIMIT
-                                is reapplied if it has changed. Useful when the
-                                container memory limit can be resized in place.
-                                0 disables refreshing.
+      --auto-gomemlimit.refresh-interval=0s
+                                Interval at which to re-detect the container
+                                or system memory limit and update GOMEMLIMIT
+                                accordingly. Useful when the limit can change at
+                                runtime, e.g. with a Vertical Pod Autoscaler.
+                                Set to 0 to detect the limit only once at
+                                startup. Note that a downward change in the
+                                limit can cause a temporary increase in
+                                garbage collection activity. Only used when
+                                --enable-auto-gomemlimit is set.
       --objstore.config-file=<file-path>
                                 Path to YAML file that contains object
                                 store configuration. See format details:
@@ -418,12 +428,15 @@ Flags:
       --auto-gomemlimit.ratio=0.9
                            The ratio of reserved GOMEMLIMIT memory to the
                            detected maximum container or system memory.
-      --auto-gomemlimit.refresh-interval=0
-                           Interval at which the detected maximum container
-                           or system memory is refreshed and GOMEMLIMIT
-                           is reapplied if it has changed. Useful when the
-                           container memory limit can be resized in place.
-                           0 disables refreshing.
+      --auto-gomemlimit.refresh-interval=0s
+                           Interval at which to re-detect the container
+                           or system memory limit and update GOMEMLIMIT
+                           accordingly. Useful when the limit can change at
+                           runtime, e.g. with a Vertical Pod Autoscaler.
+                           Set to 0 to detect the limit only once at startup.
+                           Note that a downward change in the limit can cause a
+                           temporary increase in garbage collection activity.
+                           Only used when --enable-auto-gomemlimit is set.
       --objstore.config-file=<file-path>
                            Path to YAML file that contains object
                            store configuration. See format details:
@@ -510,12 +523,15 @@ Flags:
       --auto-gomemlimit.ratio=0.9
                              The ratio of reserved GOMEMLIMIT memory to the
                              detected maximum container or system memory.
-      --auto-gomemlimit.refresh-interval=0
-                             Interval at which the detected maximum container
-                             or system memory is refreshed and GOMEMLIMIT
-                             is reapplied if it has changed. Useful when the
-                             container memory limit can be resized in place.
-                             0 disables refreshing.
+      --auto-gomemlimit.refresh-interval=0s
+                             Interval at which to re-detect the container
+                             or system memory limit and update GOMEMLIMIT
+                             accordingly. Useful when the limit can change at
+                             runtime, e.g. with a Vertical Pod Autoscaler. Set
+                             to 0 to detect the limit only once at startup. Note
+                             that a downward change in the limit can cause a
+                             temporary increase in garbage collection activity.
+                             Only used when --enable-auto-gomemlimit is set.
       --objstore.config-file=<file-path>
                              Path to YAML file that contains object
                              store configuration. See format details:
@@ -600,12 +616,15 @@ Flags:
       --auto-gomemlimit.ratio=0.9
                              The ratio of reserved GOMEMLIMIT memory to the
                              detected maximum container or system memory.
-      --auto-gomemlimit.refresh-interval=0
-                             Interval at which the detected maximum container
-                             or system memory is refreshed and GOMEMLIMIT
-                             is reapplied if it has changed. Useful when the
-                             container memory limit can be resized in place.
-                             0 disables refreshing.
+      --auto-gomemlimit.refresh-interval=0s
+                             Interval at which to re-detect the container
+                             or system memory limit and update GOMEMLIMIT
+                             accordingly. Useful when the limit can change at
+                             runtime, e.g. with a Vertical Pod Autoscaler. Set
+                             to 0 to detect the limit only once at startup. Note
+                             that a downward change in the limit can cause a
+                             temporary increase in garbage collection activity.
+                             Only used when --enable-auto-gomemlimit is set.
       --objstore.config-file=<file-path>
                              Path to YAML file that contains object
                              store configuration. See format details:
@@ -671,12 +690,16 @@ Flags:
       --auto-gomemlimit.ratio=0.9
                               The ratio of reserved GOMEMLIMIT memory to the
                               detected maximum container or system memory.
-      --auto-gomemlimit.refresh-interval=0
-                              Interval at which the detected maximum container
-                              or system memory is refreshed and GOMEMLIMIT
-                              is reapplied if it has changed. Useful when the
-                              container memory limit can be resized in place.
-                              0 disables refreshing.
+      --auto-gomemlimit.refresh-interval=0s
+                              Interval at which to re-detect the container
+                              or system memory limit and update GOMEMLIMIT
+                              accordingly. Useful when the limit can change at
+                              runtime, e.g. with a Vertical Pod Autoscaler.
+                              Set to 0 to detect the limit only once at startup.
+                              Note that a downward change in the limit can
+                              cause a temporary increase in garbage collection
+                              activity. Only used when --enable-auto-gomemlimit
+                              is set.
       --objstore.config-file=<file-path>
                               Path to YAML file that contains object
                               store configuration. See format details:
@@ -812,12 +835,16 @@ Flags:
       --auto-gomemlimit.ratio=0.9
                               The ratio of reserved GOMEMLIMIT memory to the
                               detected maximum container or system memory.
-      --auto-gomemlimit.refresh-interval=0
-                              Interval at which the detected maximum container
-                              or system memory is refreshed and GOMEMLIMIT
-                              is reapplied if it has changed. Useful when the
-                              container memory limit can be resized in place.
-                              0 disables refreshing.
+      --auto-gomemlimit.refresh-interval=0s
+                              Interval at which to re-detect the container
+                              or system memory limit and update GOMEMLIMIT
+                              accordingly. Useful when the limit can change at
+                              runtime, e.g. with a Vertical Pod Autoscaler.
+                              Set to 0 to detect the limit only once at startup.
+                              Note that a downward change in the limit can
+                              cause a temporary increase in garbage collection
+                              activity. Only used when --enable-auto-gomemlimit
+                              is set.
       --objstore.config-file=<file-path>
                               Path to YAML file that contains object
                               store configuration. See format details:
@@ -926,12 +953,15 @@ Flags:
       --auto-gomemlimit.ratio=0.9
                            The ratio of reserved GOMEMLIMIT memory to the
                            detected maximum container or system memory.
-      --auto-gomemlimit.refresh-interval=0
-                           Interval at which the detected maximum container
-                           or system memory is refreshed and GOMEMLIMIT
-                           is reapplied if it has changed. Useful when the
-                           container memory limit can be resized in place.
-                           0 disables refreshing.
+      --auto-gomemlimit.refresh-interval=0s
+                           Interval at which to re-detect the container
+                           or system memory limit and update GOMEMLIMIT
+                           accordingly. Useful when the limit can change at
+                           runtime, e.g. with a Vertical Pod Autoscaler.
+                           Set to 0 to detect the limit only once at startup.
+                           Note that a downward change in the limit can cause a
+                           temporary increase in garbage collection activity.
+                           Only used when --enable-auto-gomemlimit is set.
       --objstore.config-file=<file-path>
                            Path to YAML file that contains object
                            store configuration. See format details:
@@ -1017,12 +1047,15 @@ Flags:
       --auto-gomemlimit.ratio=0.9
                             The ratio of reserved GOMEMLIMIT memory to the
                             detected maximum container or system memory.
-      --auto-gomemlimit.refresh-interval=0
-                            Interval at which the detected maximum container
-                            or system memory is refreshed and GOMEMLIMIT
-                            is reapplied if it has changed. Useful when the
-                            container memory limit can be resized in place.
-                            0 disables refreshing.
+      --auto-gomemlimit.refresh-interval=0s
+                            Interval at which to re-detect the container
+                            or system memory limit and update GOMEMLIMIT
+                            accordingly. Useful when the limit can change at
+                            runtime, e.g. with a Vertical Pod Autoscaler.
+                            Set to 0 to detect the limit only once at startup.
+                            Note that a downward change in the limit can cause a
+                            temporary increase in garbage collection activity.
+                            Only used when --enable-auto-gomemlimit is set.
       --objstore.config-file=<file-path>
                             Path to YAML file that contains object
                             store configuration. See format details:
@@ -1104,12 +1137,16 @@ Flags:
       --auto-gomemlimit.ratio=0.9
                                The ratio of reserved GOMEMLIMIT memory to the
                                detected maximum container or system memory.
-      --auto-gomemlimit.refresh-interval=0
-                               Interval at which the detected maximum container
-                               or system memory is refreshed and GOMEMLIMIT
-                               is reapplied if it has changed. Useful when the
-                               container memory limit can be resized in place.
-                               0 disables refreshing.
+      --auto-gomemlimit.refresh-interval=0s
+                               Interval at which to re-detect the container
+                               or system memory limit and update GOMEMLIMIT
+                               accordingly. Useful when the limit can change at
+                               runtime, e.g. with a Vertical Pod Autoscaler. Set
+                               to 0 to detect the limit only once at startup.
+                               Note that a downward change in the limit can
+                               cause a temporary increase in garbage collection
+                               activity. Only used when --enable-auto-gomemlimit
+                               is set.
       --objstore.config-file=<file-path>
                                Path to YAML file that contains object
                                store configuration. See format details:
@@ -1177,12 +1214,15 @@ Flags:
       --auto-gomemlimit.ratio=0.9
                            The ratio of reserved GOMEMLIMIT memory to the
                            detected maximum container or system memory.
-      --auto-gomemlimit.refresh-interval=0
-                           Interval at which the detected maximum container
-                           or system memory is refreshed and GOMEMLIMIT
-                           is reapplied if it has changed. Useful when the
-                           container memory limit can be resized in place.
-                           0 disables refreshing.
+      --auto-gomemlimit.refresh-interval=0s
+                           Interval at which to re-detect the container
+                           or system memory limit and update GOMEMLIMIT
+                           accordingly. Useful when the limit can change at
+                           runtime, e.g. with a Vertical Pod Autoscaler.
+                           Set to 0 to detect the limit only once at startup.
+                           Note that a downward change in the limit can cause a
+                           temporary increase in garbage collection activity.
+                           Only used when --enable-auto-gomemlimit is set.
       --rules=RULES ...    The rule files glob to check (repeated).
 
 ```
