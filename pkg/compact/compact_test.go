@@ -1098,3 +1098,370 @@ func TestCompactor_XOR2(t *testing.T) {
 		})
 	}
 }
+
+type blockingLister struct {
+	inner     block.Lister
+	mu        sync.Mutex
+	calls     int
+	enteredCh chan struct{}
+	releaseCh chan struct{}
+}
+
+func (l *blockingLister) GetActiveAndPartialBlockIDs(ctx context.Context, activeBlocks chan<- block.ActiveBlockFetchData) (map[ulid.ULID]bool, error) {
+	l.mu.Lock()
+	l.calls++
+	callNum := l.calls
+	l.mu.Unlock()
+
+	partial, err := l.inner.GetActiveAndPartialBlockIDs(ctx, activeBlocks)
+	if callNum == 1 {
+		close(l.enteredCh)
+		select {
+		case <-l.releaseCh:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	return partial, err
+}
+
+func uploadTestMeta(t *testing.T, ctx context.Context, bkt objstore.Bucket, m *metadata.Meta) {
+	t.Helper()
+	var buf bytes.Buffer
+	testutil.Ok(t, json.NewEncoder(&buf).Encode(m))
+	testutil.Ok(t, bkt.Upload(ctx, path.Join(m.ULID.String(), metadata.MetaFilename), &buf))
+}
+
+func TestSyncer_SyncMetas_DoesNotReturnStaleInFlightSync(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	bkt := objstore.NewInMemBucket()
+	insBkt := objstore.WithNoopInstr(bkt)
+
+	srcA := ulid.MustNew(1, nil)
+	srcB := ulid.MustNew(2, nil)
+	replacement := ulid.MustNew(3, nil)
+
+	for _, id := range []ulid.ULID{srcA, srcB} {
+		uploadTestMeta(t, ctx, bkt, &metadata.Meta{
+			BlockMeta: tsdb.BlockMeta{
+				ULID:    id,
+				Version: metadata.TSDBVersion1,
+				Compaction: tsdb.BlockMetaCompaction{
+					Level:   1,
+					Sources: []ulid.ULID{id},
+				},
+			},
+		})
+	}
+
+	lister := &blockingLister{
+		inner:     block.NewConcurrentLister(log.NewNopLogger(), insBkt),
+		enteredCh: make(chan struct{}),
+		releaseCh: make(chan struct{}),
+	}
+
+	baseFetcher, err := block.NewBaseFetcher(log.NewNopLogger(), 4, insBkt, lister, t.TempDir(), nil)
+	testutil.Ok(t, err)
+
+	// Match compactor's deleteDelay/2 (e.g. 24h for 48h delete-delay): recently marked blocks stay in metas
+	// until DeduplicateFilter sees their replacement block.
+	ignoreDelFilter := block.NewIgnoreDeletionMarkFilter(log.NewNopLogger(), insBkt, 24*time.Hour, 4)
+	dupFilter := block.NewDeduplicateFilter(4)
+	mf := baseFetcher.NewMetaFetcher(nil, []block.MetadataFilter{ignoreDelFilter, dupFilter})
+
+	syncer, err := NewMetaSyncer(
+		log.NewNopLogger(),
+		nil,
+		bkt,
+		mf,
+		dupFilter,
+		ignoreDelFilter,
+		promauto.With(nil).NewCounter(prometheus.CounterOpts{Name: "test_marked_del"}),
+		promauto.With(nil).NewCounter(prometheus.CounterOpts{Name: "test_gc"}),
+		time.Minute,
+	)
+	testutil.Ok(t, err)
+
+	// Start a background SyncMetasCoalesced (e.g. progress calculator) that lists [srcA, srcB] and then blocks.
+	bgDone := make(chan error, 1)
+	go func() {
+		bgDone <- syncer.SyncMetasCoalesced(ctx)
+	}()
+
+	<-lister.enteredCh
+
+	// While the background sync is in-flight, compaction uploads replacement and marks both inputs for deletion.
+	uploadTestMeta(t, ctx, bkt, &metadata.Meta{
+		BlockMeta: tsdb.BlockMeta{
+			ULID:    replacement,
+			Version: metadata.TSDBVersion1,
+			Compaction: tsdb.BlockMetaCompaction{
+				Level:   2,
+				Sources: []ulid.ULID{srcA, srcB},
+			},
+		},
+		Thanos: metadata.Thanos{Source: metadata.CompactorSource},
+	})
+	for _, id := range []ulid.ULID{srcA, srcB} {
+		testutil.Ok(t, block.MarkForDeletion(ctx, log.NewNopLogger(), insBkt, id, "source of compacted block", promauto.With(nil).NewCounter(prometheus.CounterOpts{Name: "test_mark"})))
+	}
+
+	// Compactor now calls SyncMetas after uploading replacement and marking inputs.
+	mainDone := make(chan error, 1)
+	go func() {
+		mainDone <- syncer.SyncMetas(ctx)
+	}()
+
+	// Let the main goroutine enter SyncMetas before unblocking the stale background sync.
+	time.Sleep(50 * time.Millisecond)
+	close(lister.releaseCh)
+
+	testutil.Ok(t, <-bgDone)
+	testutil.Ok(t, <-mainDone)
+
+	metas := syncer.Metas()
+	_, hasReplacement := metas[replacement]
+	_, hasSrcA := metas[srcA]
+	_, hasSrcB := metas[srcB]
+	testutil.Assert(t, hasReplacement, "expected replacement block %s in synced metas, got %v", replacement, metas)
+	testutil.Assert(t, !hasSrcA && !hasSrcB, "expected compacted source blocks to be deduplicated out of metas, got %v", metas)
+}
+
+func TestSyncer_SyncMetas_DoesNotReuseStaleBaseFetcherFlight(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	bkt := objstore.NewInMemBucket()
+	insBkt := objstore.WithNoopInstr(bkt)
+
+	srcA := ulid.MustNew(11, nil)
+	srcB := ulid.MustNew(12, nil)
+	replacement := ulid.MustNew(13, nil)
+
+	for _, id := range []ulid.ULID{srcA, srcB} {
+		uploadTestMeta(t, ctx, bkt, &metadata.Meta{
+			BlockMeta: tsdb.BlockMeta{
+				ULID:    id,
+				Version: metadata.TSDBVersion1,
+				Compaction: tsdb.BlockMetaCompaction{
+					Level:   1,
+					Sources: []ulid.ULID{id},
+				},
+			},
+		})
+	}
+
+	lister := &blockingLister{
+		inner:     block.NewConcurrentLister(log.NewNopLogger(), insBkt),
+		enteredCh: make(chan struct{}),
+		releaseCh: make(chan struct{}),
+	}
+
+	baseFetcher, err := block.NewBaseFetcher(log.NewNopLogger(), 4, insBkt, lister, t.TempDir(), nil)
+	testutil.Ok(t, err)
+
+	// Separate MetaFetcher sharing baseFetcher, mirroring globalBucketUI in cmd/thanos/compact.go.
+	globalUIFetcher := baseFetcher.NewMetaFetcher(nil, nil, "component", "globalBucketUI")
+
+	ignoreDelFilter := block.NewIgnoreDeletionMarkFilter(log.NewNopLogger(), insBkt, 24*time.Hour, 4)
+	dupFilter := block.NewDeduplicateFilter(4)
+	compactorFetcher := baseFetcher.NewMetaFetcher(nil, []block.MetadataFilter{ignoreDelFilter, dupFilter})
+
+	syncer, err := NewMetaSyncer(
+		log.NewNopLogger(),
+		nil,
+		bkt,
+		compactorFetcher,
+		dupFilter,
+		ignoreDelFilter,
+		promauto.With(nil).NewCounter(prometheus.CounterOpts{Name: "test_marked_del_ui"}),
+		promauto.With(nil).NewCounter(prometheus.CounterOpts{Name: "test_gc_ui"}),
+		time.Minute,
+	)
+	testutil.Ok(t, err)
+
+	// Start a background globalBucketUI fetch that lists [srcA, srcB] and then blocks.
+	uiDone := make(chan error, 1)
+	go func() {
+		_, _, err := globalUIFetcher.Fetch(ctx)
+		uiDone <- err
+	}()
+
+	<-lister.enteredCh
+
+	// While globalBucketUI fetch is in-flight, compaction uploads replacement and marks both inputs for deletion.
+	uploadTestMeta(t, ctx, bkt, &metadata.Meta{
+		BlockMeta: tsdb.BlockMeta{
+			ULID:    replacement,
+			Version: metadata.TSDBVersion1,
+			Compaction: tsdb.BlockMetaCompaction{
+				Level:   2,
+				Sources: []ulid.ULID{srcA, srcB},
+			},
+		},
+		Thanos: metadata.Thanos{Source: metadata.CompactorSource},
+	})
+	for _, id := range []ulid.ULID{srcA, srcB} {
+		testutil.Ok(t, block.MarkForDeletion(ctx, log.NewNopLogger(), insBkt, id, "source of compacted block", promauto.With(nil).NewCounter(prometheus.CounterOpts{Name: "test_mark_ui"})))
+	}
+
+	// Compactor now calls SyncMetas after uploading replacement and marking inputs.
+	mainDone := make(chan error, 1)
+	go func() {
+		mainDone <- syncer.SyncMetas(ctx)
+	}()
+
+	time.Sleep(50 * time.Millisecond)
+	close(lister.releaseCh)
+
+	testutil.Ok(t, <-uiDone)
+	testutil.Ok(t, <-mainDone)
+
+	metas := syncer.Metas()
+	_, hasReplacement := metas[replacement]
+	_, hasSrcA := metas[srcA]
+	_, hasSrcB := metas[srcB]
+	testutil.Assert(t, hasReplacement, "expected replacement block %s in synced metas, got %v", replacement, metas)
+	testutil.Assert(t, !hasSrcA && !hasSrcB, "expected compacted source blocks to be deduplicated out of metas, got %v", metas)
+}
+
+func TestSyncer_SyncMetasCoalesced_JoinsInFlightSync(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	bkt := objstore.NewInMemBucket()
+	insBkt := objstore.WithNoopInstr(bkt)
+
+	srcA := ulid.MustNew(21, nil)
+	uploadTestMeta(t, ctx, bkt, &metadata.Meta{
+		BlockMeta: tsdb.BlockMeta{
+			ULID:    srcA,
+			Version: metadata.TSDBVersion1,
+		},
+	})
+
+	lister := &blockingLister{
+		inner:     block.NewConcurrentLister(log.NewNopLogger(), insBkt),
+		enteredCh: make(chan struct{}),
+		releaseCh: make(chan struct{}),
+	}
+
+	baseFetcher, err := block.NewBaseFetcher(log.NewNopLogger(), 4, insBkt, lister, t.TempDir(), nil)
+	testutil.Ok(t, err)
+
+	ignoreDelFilter := block.NewIgnoreDeletionMarkFilter(log.NewNopLogger(), insBkt, 24*time.Hour, 4)
+	dupFilter := block.NewDeduplicateFilter(4)
+	mf := baseFetcher.NewMetaFetcher(nil, []block.MetadataFilter{ignoreDelFilter, dupFilter})
+
+	syncer, err := NewMetaSyncer(
+		log.NewNopLogger(),
+		nil,
+		bkt,
+		mf,
+		dupFilter,
+		ignoreDelFilter,
+		promauto.With(nil).NewCounter(prometheus.CounterOpts{Name: "test_marked_del_coalesce"}),
+		promauto.With(nil).NewCounter(prometheus.CounterOpts{Name: "test_gc_coalesce"}),
+		time.Minute,
+	)
+	testutil.Ok(t, err)
+
+	mainDone := make(chan error, 1)
+	go func() {
+		mainDone <- syncer.SyncMetas(ctx)
+	}()
+
+	<-lister.enteredCh
+
+	// A read-only background caller arriving during an active SyncMetas joins it without triggering a second listing.
+	bgDone := make(chan error, 1)
+	go func() {
+		bgDone <- syncer.SyncMetasCoalesced(ctx)
+	}()
+
+	time.Sleep(50 * time.Millisecond)
+	close(lister.releaseCh)
+
+	testutil.Ok(t, <-mainDone)
+	testutil.Ok(t, <-bgDone)
+
+	lister.mu.Lock()
+	calls := lister.calls
+	lister.mu.Unlock()
+	testutil.Equals(t, 1, calls)
+}
+
+func TestSyncer_SyncMetas_ContextCanceledWhileWaiting(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	bkt := objstore.NewInMemBucket()
+	insBkt := objstore.WithNoopInstr(bkt)
+
+	uploadTestMeta(t, ctx, bkt, &metadata.Meta{
+		BlockMeta: tsdb.BlockMeta{
+			ULID:    ulid.MustNew(31, nil),
+			Version: metadata.TSDBVersion1,
+		},
+	})
+
+	lister := &blockingLister{
+		inner:     block.NewConcurrentLister(log.NewNopLogger(), insBkt),
+		enteredCh: make(chan struct{}),
+		releaseCh: make(chan struct{}),
+	}
+
+	baseFetcher, err := block.NewBaseFetcher(log.NewNopLogger(), 4, insBkt, lister, t.TempDir(), nil)
+	testutil.Ok(t, err)
+
+	ignoreDelFilter := block.NewIgnoreDeletionMarkFilter(log.NewNopLogger(), insBkt, 24*time.Hour, 4)
+	dupFilter := block.NewDeduplicateFilter(4)
+	mf := baseFetcher.NewMetaFetcher(nil, []block.MetadataFilter{ignoreDelFilter, dupFilter})
+
+	syncer, err := NewMetaSyncer(
+		log.NewNopLogger(),
+		nil,
+		bkt,
+		mf,
+		dupFilter,
+		ignoreDelFilter,
+		promauto.With(nil).NewCounter(prometheus.CounterOpts{Name: "test_marked_del_cancel"}),
+		promauto.With(nil).NewCounter(prometheus.CounterOpts{Name: "test_gc_cancel"}),
+		time.Minute,
+	)
+	testutil.Ok(t, err)
+
+	bgDone := make(chan error, 1)
+	go func() {
+		bgDone <- syncer.SyncMetasCoalesced(ctx)
+	}()
+
+	<-lister.enteredCh
+
+	waitCtx, cancel := context.WithCancel(ctx)
+	mainDone := make(chan error, 1)
+	go func() {
+		mainDone <- syncer.SyncMetas(waitCtx)
+	}()
+
+	time.Sleep(30 * time.Millisecond)
+	cancel()
+
+	select {
+	case err := <-mainDone:
+		testutil.NotOk(t, err)
+		testutil.Assert(t, errors.Is(err, context.Canceled), "expected context.Canceled, got %v", err)
+	case <-time.After(time.Second):
+		t.Fatal("SyncMetas did not return after context cancellation")
+	}
+
+	close(lister.releaseCh)
+	testutil.Ok(t, <-bgDone)
+
+	lister.mu.Lock()
+	calls := lister.calls
+	lister.mu.Unlock()
+	testutil.Equals(t, 1, calls)
+}

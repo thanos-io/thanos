@@ -20,7 +20,6 @@ import (
 	"github.com/VictoriaMetrics/easyproto"
 	"github.com/go-kit/log"
 	"github.com/go-kit/log/level"
-	"github.com/golang/groupcache/singleflight"
 	"github.com/oklog/ulid/v2"
 	objstoretracing "github.com/thanos-io/objstore/tracing/opentracing"
 
@@ -353,7 +352,7 @@ type BaseFetcher struct {
 	cacheDir   string
 	syncs      prometheus.Counter
 	cacheBusts prometheus.Counter
-	g          singleflight.Group
+	flight     fetchFlight[response]
 
 	mtx sync.Mutex
 
@@ -524,7 +523,72 @@ type response struct {
 	corruptedMetas float64
 }
 
-func (f *BaseFetcher) fetchMetadata(ctx context.Context) (any, error) {
+type fetchFlightCall[T any] struct {
+	done chan struct{}
+	val  T
+	err  error
+}
+
+type fetchFlight[T any] struct {
+	mu     sync.Mutex
+	active *fetchFlightCall[T]
+}
+
+// do executes fn with single-flight mutual exclusion.
+// When fresh is false, a caller arriving while a flight is running shares that flight's result.
+// When fresh is true, a caller never joins an already-started flight; it waits for the active
+// flight to complete and then participates in a flight that starts strictly after do was called.
+func (g *fetchFlight[T]) do(ctx context.Context, fresh bool, fn func(context.Context) (T, error)) (T, error) {
+	var zero T
+	for {
+		g.mu.Lock()
+		if g.active == nil {
+			c := &fetchFlightCall[T]{done: make(chan struct{})}
+			g.active = c
+			g.mu.Unlock()
+
+			var (
+				val T
+				err error
+			)
+			panicked := true
+			func() {
+				defer func() {
+					g.mu.Lock()
+					c.val = val
+					if panicked {
+						c.err = errors.New("metadata fetch panicked")
+					} else {
+						c.err = err
+					}
+					close(c.done)
+					g.active = nil
+					g.mu.Unlock()
+				}()
+				val, err = fn(ctx)
+				panicked = false
+			}()
+			return val, err
+		}
+
+		active := g.active
+		g.mu.Unlock()
+
+		select {
+		case <-active.done:
+			if !fresh {
+				return active.val, active.err
+			}
+			// The active flight completed strictly after this call started, so any
+			// subsequent flight starts after this call and is safe to join.
+			fresh = false
+		case <-ctx.Done():
+			return zero, ctx.Err()
+		}
+	}
+}
+
+func (f *BaseFetcher) fetchMetadata(ctx context.Context) (response, error) {
 	f.syncs.Inc()
 
 	var (
@@ -590,7 +654,7 @@ func (f *BaseFetcher) fetchMetadata(ctx context.Context) (any, error) {
 	})
 
 	if err := eg.Wait(); err != nil {
-		return nil, errors.Wrap(err, "BaseFetcher: iter bucket")
+		return response{}, errors.Wrap(err, "BaseFetcher: iter bucket")
 	}
 
 	mtx.Lock()
@@ -653,7 +717,7 @@ func (f *BaseFetcher) fetchMetadata(ctx context.Context) (any, error) {
 	return resp, nil
 }
 
-func (f *BaseFetcher) fetch(ctx context.Context, metrics *FetcherMetrics, filters []MetadataFilter) (_ map[ulid.ULID]*metadata.Meta, _ map[ulid.ULID]error, err error) {
+func (f *BaseFetcher) fetch(ctx context.Context, metrics *FetcherMetrics, filters []MetadataFilter, fresh bool) (_ map[ulid.ULID]*metadata.Meta, _ map[ulid.ULID]error, err error) {
 	start := time.Now()
 	defer func() {
 		metrics.SyncDuration.Observe(time.Since(start).Seconds())
@@ -664,14 +728,13 @@ func (f *BaseFetcher) fetch(ctx context.Context, metrics *FetcherMetrics, filter
 
 	// Run this in thread safe run group.
 	// TODO(bwplotka): Consider custom singleflight with ttl.
-	v, err := f.g.Do("", func() (i any, err error) {
+	resp, err := f.flight.do(ctx, fresh, func(flightCtx context.Context) (response, error) {
 		// NOTE: First go routine context will go through.
-		return f.fetchMetadata(ctx)
+		return f.fetchMetadata(flightCtx)
 	})
 	if err != nil {
 		return nil, nil, err
 	}
-	resp := v.(response)
 
 	// Copy as same response might be reused by different goroutines.
 	metas := make(map[ulid.ULID]*metadata.Meta, len(resp.metas))
@@ -725,10 +788,21 @@ type MetaFetcher struct {
 //
 // Returned error indicates a failure in fetching metadata. Returned meta can be assumed as correct, with some blocks missing.
 func (f *MetaFetcher) Fetch(ctx context.Context) (metas map[ulid.ULID]*metadata.Meta, partial map[ulid.ULID]error, err error) {
+	return f.fetch(ctx, false)
+}
+
+// FetchFresh behaves like Fetch, but never reuses a bucket metadata fetch that started
+// before FetchFresh was called. Use this when the caller needs to observe bucket mutations
+// made prior to the call (for example, after uploading a compacted block).
+func (f *MetaFetcher) FetchFresh(ctx context.Context) (metas map[ulid.ULID]*metadata.Meta, partial map[ulid.ULID]error, err error) {
+	return f.fetch(ctx, true)
+}
+
+func (f *MetaFetcher) fetch(ctx context.Context, fresh bool) (metas map[ulid.ULID]*metadata.Meta, partial map[ulid.ULID]error, err error) {
 	f.metrics.Syncs.Inc()
 	f.metrics.ResetTx()
 
-	metas, partial, err = f.wrapped.fetch(ctx, f.metrics, f.filters)
+	metas, partial, err = f.wrapped.fetch(ctx, f.metrics, f.filters, fresh)
 	if f.listener != nil {
 		blocks := make([]metadata.Meta, 0, len(metas))
 		for _, meta := range metas {
