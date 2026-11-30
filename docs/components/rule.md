@@ -302,6 +302,16 @@ Flags:
       --auto-gomemlimit.ratio=0.9
                                  The ratio of reserved GOMEMLIMIT memory to the
                                  detected maximum container or system memory.
+      --auto-gomemlimit.refresh-interval=0s
+                                 Interval at which to re-detect the container
+                                 or system memory limit and update GOMEMLIMIT
+                                 accordingly. Useful when the limit can
+                                 change at runtime, e.g. with a Vertical Pod
+                                 Autoscaler. Set to 0 to detect the limit only
+                                 once at startup. Note that a downward change
+                                 in the limit can cause a temporary increase
+                                 in garbage collection activity. Only used when
+                                 --enable-auto-gomemlimit is set.
       --http-address="0.0.0.0:10902"
                                  Listen host:port for HTTP endpoints.
       --http-grace-period=2m     Time to wait after an interrupt received for

@@ -69,7 +69,7 @@ func main() {
 		os.Exit(1)
 	}
 
-	limits, err := configureGoAutoMemLimit(goMemLimitConf)
+	limits, err := configureGoAutoMemLimit(context.Background(), logger, goMemLimitConf)
 	if err != nil {
 		level.Error(logger).Log("msg", "failed to configure Go runtime memory limits", "err", err)
 		os.Exit(1)
