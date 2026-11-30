@@ -451,7 +451,14 @@ func (s *ProxyStore) LabelNames(ctx context.Context, originalRequest *storepb.La
 	ctx = metadata.AppendToOutgoingContext(ctx, tenancy.DefaultTenantHeader, tenant)
 	level.Debug(s.logger).Log("msg", "Tenant info in LabelNames()", "tenant", tenant)
 
-	stores, storeDebugMsgs := s.matchingStores(ctx, s.stores(), originalRequest.Start, originalRequest.End, matchers)
+	// There are no stores registered at all and partial results are disabled, return an error.
+	allStores := s.stores()
+	if len(allStores) == 0 && (originalRequest.PartialResponseDisabled || originalRequest.PartialResponseStrategy == storepb.PartialResponseStrategy_ABORT) {
+		level.Debug(reqLogger).Log("err", ErrorNoStoresAvailable)
+		return nil, ErrorNoStoresAvailable
+	}
+
+	stores, storeDebugMsgs := s.matchingStores(ctx, allStores, originalRequest.Start, originalRequest.End, matchers)
 	if len(stores) == 0 {
 		level.Debug(reqLogger).Log("err", ErrorNoStoresMatched, "stores", strings.Join(storeDebugMsgs, ";"))
 		return &storepb.LabelNamesResponse{}, nil
@@ -546,7 +553,14 @@ func (s *ProxyStore) LabelValues(ctx context.Context, originalRequest *storepb.L
 	ctx = metadata.AppendToOutgoingContext(ctx, tenancy.DefaultTenantHeader, tenant)
 	level.Debug(reqLogger).Log("msg", "Tenant info in LabelValues()", "tenant", tenant)
 
-	stores, storeDebugMsgs := s.matchingStores(ctx, s.stores(), originalRequest.Start, originalRequest.End, matchers)
+	// There are no stores registered at all and partial results are disabled, return an error.
+	allStores := s.stores()
+	if len(allStores) == 0 && (originalRequest.PartialResponseDisabled || originalRequest.PartialResponseStrategy == storepb.PartialResponseStrategy_ABORT) {
+		level.Debug(reqLogger).Log("err", ErrorNoStoresAvailable)
+		return nil, ErrorNoStoresAvailable
+	}
+
+	stores, storeDebugMsgs := s.matchingStores(ctx, allStores, originalRequest.Start, originalRequest.End, matchers)
 	if len(stores) == 0 {
 		level.Debug(reqLogger).Log("err", ErrorNoStoresMatched, "stores", strings.Join(storeDebugMsgs, ";"))
 		return &storepb.LabelValuesResponse{}, nil
