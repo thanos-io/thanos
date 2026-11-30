@@ -370,7 +370,7 @@ func (gml *goMemLimitConfig) registerFlag(cmd extkingpin.FlagClause) *goMemLimit
 	return gml
 }
 
-func configureGoAutoMemLimit(logger log.Logger, common goMemLimitConfig) (int64, error) {
+func configureGoAutoMemLimit(ctx context.Context, logger log.Logger, common goMemLimitConfig) (int64, error) {
 	var (
 		err    error
 		limits int64 = -1
@@ -393,8 +393,8 @@ func configureGoAutoMemLimit(logger log.Logger, common goMemLimitConfig) (int64,
 					memlimit.FromSystem,
 				),
 			),
-			memlimit.WithRefreshInterval(context.Background(), common.memlimitRefresh),
-			memlimit.WithLogger(logutil.GoKitLogToSlog(log.With(logger, "component", "automemlimit"))),
+			memlimit.WithRefreshInterval(ctx, common.memlimitRefresh),
+			memlimit.WithLogger(logutil.GoKitLogToSlog(logger).With("component", "automemlimit")),
 		)
 		if err != nil {
 			return -1, errors.Wrap(err, "Failed to set GOMEMLIMIT automatically")
