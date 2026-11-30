@@ -493,7 +493,7 @@ func TestQuerier_Select(t *testing.T) {
 			expectedAfterDedup: []series{{
 				lset: labels.EmptyLabels(),
 				// We don't expect correctness here, it's just random non-replica data.
-				samples: []sample{{t: 1, v: 1}, {t: 2, v: 2}, {t: 3, v: 3}, {t: 5, v: 5}, {t: 6, v: 6}, {t: 7, v: 7}},
+				samples: []sample{{t: 1, v: 1}, {t: 2, v: 2}, {t: 3, v: 3}, {t: 5, v: 5}, {t: 6, v: 6}, {t: 7, v: 7}, {t: 100, v: 1}, {t: 300, v: 3}},
 			}},
 			expectedWarning: "partial error",
 		},
