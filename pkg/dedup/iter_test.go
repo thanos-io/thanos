@@ -10,6 +10,7 @@ import (
 	"math/rand"
 	"sort"
 	"testing"
+	"time"
 
 	"github.com/prometheus/prometheus/model/histogram"
 	"github.com/prometheus/prometheus/model/labels"
@@ -104,7 +105,14 @@ func newMockedSeriesIterator(samples []sample) *mockedSeriesIterator {
 	return &mockedSeriesIterator{samples: samples, cur: -1}
 }
 
+// Seek never goes backwards, like chunk iterators.
 func (s *mockedSeriesIterator) Seek(t int64) chunkenc.ValueType {
+	if s.cur >= 0 && s.cur < len(s.samples) && s.samples[s.cur].t >= t {
+		return s.samples[s.cur].Type()
+	}
+	if s.cur >= len(s.samples) {
+		return chunkenc.ValNone
+	}
 	s.cur = sort.Search(len(s.samples), func(n int) bool {
 		return s.samples[n].t >= t
 	})
@@ -346,7 +354,7 @@ func TestDedupSeriesSet_XFunctions(t *testing.T) {
 			},
 		},
 	}
-	expected := []sample{{t: 10000, f: 8}, {t: 20000, f: 9}, {t: 45001, f: 9}, {t: 55001, f: 10}, {t: 65001, f: 11}, {t: 90000, f: 14}, {t: 100000, f: 15}}
+	expected := []sample{{t: 10000, f: 8}, {t: 20000, f: 9}, {t: 45001, f: 9}, {t: 55001, f: 10}, {t: 65001, f: 11}, {t: 80000, f: 13}, {t: 90000, f: 14}, {t: 100000, f: 15}}
 
 	// Get the expected result using "rate" (known-working counter function).
 	rateSet := NewSeriesSet(&mockedSeriesSet{series: input}, "rate", AlgorithmPenalty)
@@ -519,9 +527,9 @@ func TestDedupSeriesSet(t *testing.T) {
 						// {Gap} app reset. No sample, because stale marker but removed by downsample.CounterSeriesIterator.
 						{t: 50001, f: 9 + 1.0}, // Next after 20000+1 has a bit higher than timestamp then in second series. Penalty 5000 will be added.
 						{t: 60000, f: 9 + 2.0},
-						{t: 70000, f: 9 + 3.0},
-						{t: 80000, f: 9 + 4.0},
-						{t: 90000, f: 9 + 5.0}, // This should be now taken, and we expect 14 to be correct value now.
+						{t: 70000, f: 9 + 3.0}, // Less than half a scrape interval after the second series ended at 65001, skipped.
+						{t: 80000, f: 9 + 4.0}, // Second series has no samples left, so this is taken and we expect 13 here.
+						{t: 90000, f: 9 + 5.0},
 						{t: 100000, f: 9 + 6.0},
 					},
 				}, {
@@ -540,7 +548,7 @@ func TestDedupSeriesSet(t *testing.T) {
 			exp: []series{
 				{
 					lset:    labels.FromStrings("a", "1"),
-					samples: []sample{{t: 10000, f: 8}, {t: 20000, f: 9}, {t: 45001, f: 9}, {t: 55001, f: 10}, {t: 65001, f: 11}, {t: 90000, f: 14}, {t: 100000, f: 15}},
+					samples: []sample{{t: 10000, f: 8}, {t: 20000, f: 9}, {t: 45001, f: 9}, {t: 55001, f: 10}, {t: 65001, f: 11}, {t: 80000, f: 13}, {t: 90000, f: 14}, {t: 100000, f: 15}},
 				},
 			},
 		},
@@ -564,7 +572,7 @@ func TestDedupSeriesSet(t *testing.T) {
 			exp: []series{
 				{
 					lset:    labels.FromStrings("a", "1"),
-					samples: []sample{{t: 10000, f: 8}, {t: 20000, f: 9}, {t: 45001, f: 8.5}, {t: 55001, f: 9.5}, {t: 65001, f: 10.5}, {t: 90000, f: 14}, {t: 100000, f: 15}},
+					samples: []sample{{t: 10000, f: 8}, {t: 20000, f: 9}, {t: 45001, f: 8.5}, {t: 55001, f: 9.5}, {t: 65001, f: 10.5}, {t: 80000, f: 13}, {t: 90000, f: 14}, {t: 100000, f: 15}},
 				},
 			},
 		},
@@ -656,9 +664,25 @@ func TestDedupSeriesSet(t *testing.T) {
 				testutil.Equals(t, tcase.exp[i].lset, s.Labels(), "labels mismatch for series %v", i)
 				res := expandSeries(t, s.Iterator(nil))
 				testutil.Equals(t, tcase.exp[i].samples, res, "values mismatch for series :%v", i)
+				if tcase.isCounter {
+					// Switching replicas must not show up as a counter reset in rate().
+					testutil.Equals(t, 0, countCounterResets(res), "unexpected counter reset for series :%v", i)
+				}
 			}
 		})
 	}
+}
+
+// countCounterResets returns how many times a float counter goes down, which is
+// what rate() and resets() treat as a counter reset.
+func countCounterResets(samples []sample) int {
+	var resets int
+	for i := 1; i < len(samples); i++ {
+		if samples[i].f < samples[i-1].f {
+			resets++
+		}
+	}
+	return resets
 }
 
 func TestDedupSeriesSet_Chain(t *testing.T) {
@@ -833,9 +857,10 @@ func TestDedupSeriesIterator(t *testing.T) {
 			exp: []sample{{t: 10000, f: 1}, {t: 20000, f: 1}, {t: 40000, f: 1}},
 		},
 		{ // Once the gap gets bigger than 2 deltas, switch and stay with the new series.
+			// a's 70000 is used once b has no samples left.
 			a:   []sample{{t: 10000, f: 1}, {t: 20000, f: 1}, {t: 30000, f: 1}, {t: 60000, f: 1}, {t: 70000, f: 1}},
 			b:   []sample{{t: 10100, f: 2}, {t: 20100, f: 2}, {t: 30100, f: 2}, {t: 40100, f: 2}, {t: 50100, f: 2}, {t: 60100, f: 2}},
-			exp: []sample{{t: 10000, f: 1}, {t: 20000, f: 1}, {t: 30000, f: 1}, {t: 50100, f: 2}, {t: 60100, f: 2}},
+			exp: []sample{{t: 10000, f: 1}, {t: 20000, f: 1}, {t: 30000, f: 1}, {t: 50100, f: 2}, {t: 60100, f: 2}, {t: 70000, f: 1}},
 		},
 	}
 	for i, c := range cases {
@@ -846,6 +871,115 @@ func TestDedupSeriesIterator(t *testing.T) {
 		)
 		res := expandSeries(t, noopAdjustableSeriesIterator{it})
 		testutil.Equals(t, c.exp, res)
+	}
+}
+
+// sampleList implements storage.Samples.
+type sampleList []sample
+
+func (l sampleList) Get(i int) chunks.Sample { return l[i] }
+func (l sampleList) Len() int                { return len(l) }
+
+// TestDedupSeriesIterator_ReplicaEnds is a regression test for
+// https://github.com/thanos-io/thanos/issues/9168: the penalty on the replica
+// we did not pick must not drop its samples when the picked replica ends.
+func TestDedupSeriesIterator_ReplicaEnds(t *testing.T) {
+	const step = int64(5 * time.Minute / time.Millisecond)
+
+	// series returns samples every 5m from from*step to to*step, plus offset.
+	series := func(from, to, offset int64, f float64) []sample {
+		var res []sample
+		for i := from; i <= to; i++ {
+			res = append(res, sample{t: i*step + offset, f: f})
+		}
+		return res
+	}
+	concat := func(s ...[]sample) []sample {
+		var res []sample
+		for _, x := range s {
+			res = append(res, x...)
+		}
+		return res
+	}
+
+	for _, tcase := range []struct {
+		name    string
+		a, b    []sample
+		exp     []sample
+		counter bool
+	}{
+		{
+			// The case from the issue. With 0 as 13:30, a is picked and ends at
+			// 13:55 while b goes on. b's 14:00 and 14:05 samples were dropped.
+			name: "picked replica ends, other one continues",
+			a:    series(0, 5, 0, 1),
+			b:    series(0, 8, 0, 2),
+			exp:  concat(series(0, 5, 0, 1), series(6, 8, 0, 2)),
+		},
+		{
+			name: "picked replica ends, other one continues, b picked",
+			a:    series(0, 8, 0, 1),
+			b:    series(0, 5, -1000, 2),
+			exp:  concat(series(0, 5, -1000, 2), series(6, 8, 0, 1)),
+		},
+		{
+			// b's sample 3s after a's last one is most likely the same scrape,
+			// so it is skipped. The ones after it are kept.
+			name: "picked replica ends, other one scrapes 3s later",
+			a:    series(0, 5, 0, 1),
+			b:    series(0, 8, 3000, 2),
+			exp:  concat(series(0, 5, 0, 1), series(6, 8, 3000, 2)),
+		},
+		{
+			name: "other replica ends first",
+			a:    series(0, 8, 0, 1),
+			b:    series(0, 5, 0, 2),
+			exp:  series(0, 8, 0, 1),
+		},
+		{
+			name: "both replicas end at the same time",
+			a:    series(0, 5, 0, 1),
+			b:    series(0, 5, 0, 2),
+			exp:  series(0, 5, 0, 1),
+		},
+		{
+			name: "single replica",
+			a:    series(0, 5, 0, 1),
+			exp:  series(0, 5, 0, 1),
+		},
+		{
+			// Penalty still applies while both replicas have samples: a single
+			// missed scrape on a doesn't switch to b.
+			name: "picked replica misses one scrape",
+			a:    concat(series(0, 2, 0, 1), series(4, 6, 0, 1)),
+			b:    series(0, 6, 0, 2),
+			exp:  concat(series(0, 2, 0, 1), series(4, 6, 0, 1)),
+		},
+		{
+			// b missed counter increases that a saw, so its values are lower.
+			// Switching to b must not look like a counter reset.
+			name:    "counter, picked replica ends",
+			counter: true,
+			a:       []sample{{t: 0, f: 10}, {t: step, f: 20}, {t: 2 * step, f: 30}},
+			b:       []sample{{t: 0, f: 1}, {t: step, f: 2}, {t: 2 * step, f: 3}, {t: 3 * step, f: 4}, {t: 4 * step, f: 5}},
+			exp:     []sample{{t: 0, f: 10}, {t: step, f: 20}, {t: 2 * step, f: 30}, {t: 3 * step, f: 30}, {t: 4 * step, f: 31}},
+		},
+	} {
+		t.Run(tcase.name, func(t *testing.T) {
+			wrap := func(s []sample) adjustableSeriesIterator {
+				it := storage.NewListSeriesIterator(sampleList(s))
+				if tcase.counter {
+					return &counterErrAdjustSeriesIterator{Iterator: it}
+				}
+				return noopAdjustableSeriesIterator{it}
+			}
+			it := newDedupSeriesIterator(wrap(tcase.a), wrap(tcase.b))
+			res := expandSeries(t, noopAdjustableSeriesIterator{it})
+			testutil.Equals(t, tcase.exp, res)
+			if tcase.counter {
+				testutil.Equals(t, 0, countCounterResets(res))
+			}
+		})
 	}
 }
 

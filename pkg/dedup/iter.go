@@ -287,7 +287,10 @@ type dedupSeriesIterator struct {
 	lastIter chunkenc.Iterator
 
 	penA, penB int64
-	useA       bool
+	// skipA and skipB hold how far the penalty wants to skip into a and b.
+	// We may seek less than that when the other iterator is about to end.
+	skipA, skipB int64
+	useA         bool
 }
 
 func newDedupSeriesIterator(a, b adjustableSeriesIterator) *dedupSeriesIterator {
@@ -295,6 +298,8 @@ func newDedupSeriesIterator(a, b adjustableSeriesIterator) *dedupSeriesIterator 
 		a:        a,
 		b:        b,
 		lastT:    math.MinInt64,
+		skipA:    math.MinInt64,
+		skipB:    math.MinInt64,
 		lastIter: a,
 		useA:     true,
 		aval:     a.Next(),
@@ -314,12 +319,38 @@ func (it *dedupSeriesIterator) Next() chunkenc.ValueType {
 		}
 	}()
 
-	// Advance both iterators to at least the next highest timestamp plus the potential penalty.
+	// Advance both iterators to the next highest timestamp.
 	if it.aval != chunkenc.ValNone {
-		it.aval = it.a.Seek(it.lastT + 1 + it.penA)
+		it.aval = it.a.Seek(it.lastT + 1)
 	}
 	if it.bval != chunkenc.ValNone {
-		it.bval = it.b.Seek(it.lastT + 1 + it.penB)
+		it.bval = it.b.Seek(it.lastT + 1)
+	}
+
+	// Apply the penalty to the iterator we didn't pick last time.
+	//
+	// While both have samples, never seek it past the next sample of the
+	// other iterator. If the other one ends with that sample, whatever we
+	// skipped would be lost (https://github.com/thanos-io/thanos/issues/9168).
+	// The rest of the skip is remembered, so as long as the other iterator
+	// has samples this skips exactly what a single seek would.
+	//
+	// Once the iterator we picked has no samples left, there is no reason to
+	// wait for it. Only skip half of its last sample interval (the penalty is
+	// twice that interval), so we don't return the same scrape twice.
+	switch {
+	case it.aval != chunkenc.ValNone && it.bval != chunkenc.ValNone:
+		if it.penA > 0 {
+			it.skipA = max(it.skipA, it.lastT+1+it.penA)
+			it.aval = it.a.Seek(min(it.skipA, it.b.AtT()+1))
+		} else if it.penB > 0 {
+			it.skipB = max(it.skipB, it.lastT+1+it.penB)
+			it.bval = it.b.Seek(min(it.skipB, it.a.AtT()+1))
+		}
+	case it.aval != chunkenc.ValNone && it.penA > 0:
+		it.aval = it.a.Seek(it.lastT + 1 + it.penA/4)
+	case it.bval != chunkenc.ValNone && it.penB > 0:
+		it.bval = it.b.Seek(it.lastT + 1 + it.penB/4)
 	}
 
 	// Handle basic cases where one iterator is exhausted before the other.
@@ -329,6 +360,7 @@ func (it *dedupSeriesIterator) Next() chunkenc.ValueType {
 			it.lastT = it.b.AtT()
 			it.lastIter = it.b
 			it.penB = 0
+			it.skipB = math.MinInt64
 		}
 		return it.bval
 	}
@@ -337,6 +369,7 @@ func (it *dedupSeriesIterator) Next() chunkenc.ValueType {
 		it.lastT = it.a.AtT()
 		it.lastIter = it.a
 		it.penA = 0
+		it.skipA = math.MinInt64
 		return it.aval
 	}
 	// General case where both iterators still have data. We pick the one
@@ -364,6 +397,7 @@ func (it *dedupSeriesIterator) Next() chunkenc.ValueType {
 			it.penB = initialPenalty
 		}
 		it.penA = 0
+		it.skipA = math.MinInt64
 		it.lastT = ta
 		it.lastIter = it.a
 
@@ -375,6 +409,7 @@ func (it *dedupSeriesIterator) Next() chunkenc.ValueType {
 		it.penA = initialPenalty
 	}
 	it.penB = 0
+	it.skipB = math.MinInt64
 	it.lastT = tb
 	it.lastIter = it.b
 	return it.bval

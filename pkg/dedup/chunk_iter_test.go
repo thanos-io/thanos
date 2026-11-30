@@ -96,8 +96,8 @@ func TestDedupChunkSeriesMerger(t *testing.T) {
 				storage.NewListChunkSeriesFromSamples(labels.FromStrings("bar", "baz"), []chunks.Sample{sample{t: 4, f: 4}, sample{t: 6, f: 66}}),
 				storage.NewListChunkSeriesFromSamples(labels.FromStrings("bar", "baz"), []chunks.Sample{sample{t: 6, f: 6}, sample{t: 10, f: 10}}),
 			},
-			// only samples from the last series are retained due to high penalty.
-			expected: storage.NewListChunkSeriesFromSamples(labels.FromStrings("bar", "baz"), []chunks.Sample{sample{t: 1, f: 1}, sample{t: 2, f: 2}, sample{t: 3, f: 3}, sample{t: 5, f: 5}}),
+			// The second series is skipped due to high penalty. 10 is kept because the first series has ended by then.
+			expected: storage.NewListChunkSeriesFromSamples(labels.FromStrings("bar", "baz"), []chunks.Sample{sample{t: 1, f: 1}, sample{t: 2, f: 2}, sample{t: 3, f: 3}, sample{t: 5, f: 5}, sample{t: 10, f: 10}}),
 		},
 		{
 			name: "three in chained overlap complex",
@@ -106,8 +106,9 @@ func TestDedupChunkSeriesMerger(t *testing.T) {
 				storage.NewListChunkSeriesFromSamples(labels.FromStrings("bar", "baz"), []chunks.Sample{sample{t: 2, f: 2}, sample{t: 20, f: 20}}, []chunks.Sample{sample{t: 25, f: 25}, sample{t: 30, f: 30}}),
 				storage.NewListChunkSeriesFromSamples(labels.FromStrings("bar", "baz"), []chunks.Sample{sample{t: 18, f: 18}, sample{t: 26, f: 26}}, []chunks.Sample{sample{t: 31, f: 31}, sample{t: 35, f: 35}}),
 			},
+			// 20 and 30 only exist in the second series and are kept once the first one ends.
 			expected: storage.NewListChunkSeriesFromSamples(labels.FromStrings("bar", "baz"),
-				[]chunks.Sample{sample{t: 0, f: 0}, sample{t: 5, f: 5}},
+				[]chunks.Sample{sample{t: 0, f: 0}, sample{t: 5, f: 5}, sample{t: 20, f: 20}, sample{t: 30, f: 30}},
 				[]chunks.Sample{sample{t: 31, f: 31}, sample{t: 35, f: 35}},
 			),
 		},
@@ -122,13 +123,15 @@ func TestDedupChunkSeriesMerger(t *testing.T) {
 			),
 		},
 		{
-			name: "150 overlapping samples, no chunk splitting due to penalty deduplication",
+			name: "150 overlapping samples, split into two chunks",
 			input: []storage.ChunkSeries{
 				storage.NewListChunkSeriesFromSamples(labels.FromStrings("bar", "baz"), chunks.GenerateSamples(0, 90)),  // [0 - 90)
-				storage.NewListChunkSeriesFromSamples(labels.FromStrings("bar", "baz"), chunks.GenerateSamples(60, 90)), // [90 - 150)
+				storage.NewListChunkSeriesFromSamples(labels.FromStrings("bar", "baz"), chunks.GenerateSamples(60, 90)), // [60 - 150)
 			},
+			// [90 - 150) only exists in the second series, so it is kept.
 			expected: storage.NewListChunkSeriesFromSamples(labels.FromStrings("bar", "baz"),
-				chunks.GenerateSamples(0, 90),
+				chunks.GenerateSamples(0, 120),
+				chunks.GenerateSamples(120, 30),
 			),
 		},
 	} {
@@ -650,6 +653,8 @@ func TestDedupChunkSeriesMerger_Histogram(t *testing.T) {
 					histoSample{t: 5 * scrapeIntervalMilli, h: histogramSample},
 					histoSample{t: 6 * scrapeIntervalMilli, h: histogramSample},
 					histoSample{t: 7 * scrapeIntervalMilli, h: histogramSample},
+					histoSample{t: 8 * scrapeIntervalMilli, h: histogramSample},
+					histoSample{t: 9 * scrapeIntervalMilli, h: histogramSample},
 				},
 			),
 		},
