@@ -1176,7 +1176,12 @@ func filterMigratedBlocksByDayCoverage(migratedBlocks map[ulid.ULID]struct{}, me
 
 	fullyCoveredDays := make(map[int64]struct{})
 	firstDay := (blocks[0].minTime / msPerDay) * msPerDay
-	lastDay := (blocks[len(blocks)-1].maxTime / msPerDay) * msPerDay
+	// Blocks are sorted by MinTime, so the last one is not necessarily the one that ends last.
+	maxTime := blocks[0].maxTime
+	for _, b := range blocks[1:] {
+		maxTime = max(maxTime, b.maxTime)
+	}
+	lastDay := (maxTime / msPerDay) * msPerDay
 	for day := firstDay; day <= lastDay; day += msPerDay {
 		dayEnd := day + msPerDay - 1
 		coverage := day - 1
