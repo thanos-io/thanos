@@ -14,6 +14,8 @@ We use *breaking :warning:* to mark changes that are not backward compatible (re
 
 ### Fixed
 
+- [#9183](https://github.com/thanos-io/thanos/pull/9183): Query: Return an error from `LabelNames` and `LabelValues` if Querier has no registered endpoints and partial response is disabled.
+
 ### Changed
 
 ## [v0.43.0-rc.0](https://github.com/thanos-io/thanos/tree/release-0.43) - 2026 12 26 (in progress)
