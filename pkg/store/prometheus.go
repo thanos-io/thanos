@@ -295,7 +295,7 @@ func (p *PrometheusStore) handleStreamedPrometheusResponse(
 	}()
 	defer runutil.CloseWithLogOnErr(p.logger, httpResp.Body, "prom series request body")
 
-	var data = p.getBuffer()
+	data := p.getBuffer()
 	defer p.putBuffer(data)
 
 	bodySizer := NewBytesRead(httpResp.Body)
@@ -601,36 +601,44 @@ func (p *PrometheusStore) LabelNames(ctx context.Context, r *storepb.LabelNamesR
 	return &storepb.LabelNamesResponse{Names: lbls}, nil
 }
 
-// LabelValues returns all known label values for a given label name.
-func (p *PrometheusStore) LabelValues(ctx context.Context, r *storepb.LabelValuesRequest) (*storepb.LabelValuesResponse, error) {
-	if r.Label == "" {
-		return nil, status.Error(codes.InvalidArgument, "label name parameter cannot be empty")
-	}
-	if slices.Contains(r.WithoutReplicaLabels, r.Label) {
-		return &storepb.LabelValuesResponse{}, nil
+// labelValuesWithMatcherCalls returns all known label values for a given label name but requires p.labelCallsSupportMatchers() to be true.
+func (p *PrometheusStore) labelValuesWithMatcherCalls(ctx context.Context, r *storepb.LabelValuesRequest, extLset labels.Labels, matchers []*labels.Matcher) (*storepb.LabelValuesResponse, error) {
+	var vals []string
+	var err error
+
+	if val := extLset.Get(r.Label); val != "" {
+		// For external labels, it only needs there is a metric fulfilling matchers
+		// __name__ label always exists and only at one match is sufficient
+		vals, err = p.client.LabelValuesInGRPC(ctx, p.base, "__name__", matchers, r.Start, r.End, 1)
+		if err != nil {
+			return nil, err
+		}
+		if len(vals) > 0 {
+			vals = []string{val}
+		}
+	} else {
+		vals, err = p.client.LabelValuesInGRPC(ctx, p.base, r.Label, matchers, r.Start, r.End, int(r.Limit))
+		if err != nil {
+			return nil, err
+		}
 	}
 
-	extLset := p.externalLabelsFn()
+	return &storepb.LabelValuesResponse{Values: vals}, nil
+}
 
-	match, matchers, err := matchesExternalLabels(r.Matchers, extLset, storecache.NoopMatchersCache)
-	if err != nil {
-		return nil, status.Error(codes.InvalidArgument, err.Error())
-	}
-	if !match {
-		return &storepb.LabelValuesResponse{}, nil
-	}
-
+// legacyLabelValues returns all known label values but utilizes only Series and LabelValues without matchers in order to support older Prometheus versions.
+func (p *PrometheusStore) legacyLabelValues(ctx context.Context, r *storepb.LabelValuesRequest, extLset labels.Labels, matchers []*labels.Matcher) (*storepb.LabelValuesResponse, error) {
 	var (
 		sers []map[string]string
 		vals []string
+		err  error
 	)
 
-	// If we request label values for an external label while selecting an additional matcher for other label values
 	if val := extLset.Get(r.Label); val != "" {
 		if len(matchers) == 0 {
 			return &storepb.LabelValuesResponse{Values: []string{val}}, nil
 		}
-		sers, err = p.client.SeriesInGRPC(ctx, p.base, matchers, r.Start, r.End, int(r.Limit))
+		sers, err = p.client.SeriesInGRPC(ctx, p.base, matchers, r.Start, r.End, 1)
 		if err != nil {
 			return nil, err
 		}
@@ -640,7 +648,7 @@ func (p *PrometheusStore) LabelValues(ctx context.Context, r *storepb.LabelValue
 		return &storepb.LabelValuesResponse{}, nil
 	}
 
-	if len(matchers) == 0 || p.labelCallsSupportMatchers() {
+	if len(matchers) == 0 {
 		vals, err = p.client.LabelValuesInGRPC(ctx, p.base, r.Label, matchers, r.Start, r.End, int(r.Limit))
 		if err != nil {
 			return nil, err
@@ -665,6 +673,32 @@ func (p *PrometheusStore) LabelValues(ctx context.Context, r *storepb.LabelValue
 
 	sort.Strings(vals)
 	return &storepb.LabelValuesResponse{Values: vals}, nil
+}
+
+// LabelValues returns all known label values for a given label name.
+func (p *PrometheusStore) LabelValues(ctx context.Context, r *storepb.LabelValuesRequest) (*storepb.LabelValuesResponse, error) {
+	if r.Label == "" {
+		return nil, status.Error(codes.InvalidArgument, "label name parameter cannot be empty")
+	}
+	if slices.Contains(r.WithoutReplicaLabels, r.Label) {
+		return &storepb.LabelValuesResponse{}, nil
+	}
+
+	extLset := p.externalLabelsFn()
+
+	match, matchers, err := matchesExternalLabels(r.Matchers, extLset, storecache.NoopMatchersCache)
+	if err != nil {
+		return nil, status.Error(codes.InvalidArgument, err.Error())
+	}
+	if !match {
+		return &storepb.LabelValuesResponse{}, nil
+	}
+
+	// If we request label values for an external label while selecting an additional matcher for other label values
+	if p.labelCallsSupportMatchers() {
+		return p.labelValuesWithMatcherCalls(ctx, r, extLset, matchers)
+	}
+	return p.legacyLabelValues(ctx, r, extLset, matchers)
 }
 
 func (p *PrometheusStore) LabelSet() []labelpb.ZLabelSet {
