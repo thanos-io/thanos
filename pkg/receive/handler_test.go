@@ -50,6 +50,7 @@ import (
 	"google.golang.org/grpc/status"
 	"google.golang.org/grpc/test/bufconn"
 
+	"github.com/thanos-io/thanos/pkg/block"
 	"github.com/thanos-io/thanos/pkg/block/metadata"
 	"github.com/thanos-io/thanos/pkg/extkingpin"
 	"github.com/thanos-io/thanos/pkg/logging"
@@ -1780,6 +1781,8 @@ func TestRelabel(t *testing.T) {
 				{
 					Action:               relabel.LabelDrop,
 					Regex:                relabel.MustNewRegexp("foo"),
+					Separator:            relabel.DefaultRelabelConfig.Separator,
+					Replacement:          relabel.DefaultRelabelConfig.Replacement,
 					NameValidationScheme: model.UTF8Validation,
 				},
 			},
@@ -1866,6 +1869,8 @@ func TestRelabel(t *testing.T) {
 				{
 					Action:               relabel.LabelDrop,
 					Regex:                relabel.MustNewRegexp("foo"),
+					Separator:            relabel.DefaultRelabelConfig.Separator,
+					Replacement:          relabel.DefaultRelabelConfig.Replacement,
 					NameValidationScheme: model.UTF8Validation,
 				},
 			},
@@ -1966,11 +1971,13 @@ func TestRelabel(t *testing.T) {
 		},
 	} {
 		t.Run(tcase.name, func(t *testing.T) {
+			relabelConfigs, err := block.NewRelabelConfigs(tcase.relabel, nil)
+			testutil.Ok(t, err)
 			h := NewHandler(nil, &Options{
-				RelabelConfigs: tcase.relabel,
+				RelabelConfigs: map[string]block.RelabelConfigs{block.DefaultTenantRelabelConfigKey: relabelConfigs},
 			})
 
-			h.relabel(&tcase.writeRequest)
+			h.relabel(&tcase.writeRequest, "")
 			testutil.Equals(t, tcase.expectedWriteRequest, tcase.writeRequest)
 		})
 	}
@@ -1997,14 +2004,13 @@ func TestRelabelWithUnsetValidationScheme(t *testing.T) {
 		},
 	}
 
-	// This is what cmd/thanos/receive.go now does after YAML unmarshal.
-	// Without this call, relabel.Process() panics on UnsetValidation.
-	for _, cfg := range cfgs {
-		testutil.Ok(t, cfg.Validate(model.LegacyValidation))
-	}
+	// This is what cmd/thanos/receive.go does after YAML unmarshal.
+	// Without validation, relabel.Process() panics on UnsetValidation.
+	relabelConfigs, err := block.NewRelabelConfigs(cfgs, nil)
+	testutil.Ok(t, err)
 
 	h := NewHandler(nil, &Options{
-		RelabelConfigs: cfgs,
+		RelabelConfigs: map[string]block.RelabelConfigs{block.DefaultTenantRelabelConfigKey: relabelConfigs},
 	})
 
 	wreq := prompb.WriteRequest{
@@ -2022,7 +2028,7 @@ func TestRelabelWithUnsetValidationScheme(t *testing.T) {
 	}
 
 	// This would panic before the fix.
-	h.relabel(&wreq)
+	h.relabel(&wreq, "")
 
 	expected := prompb.WriteRequest{
 		Timeseries: []prompb.TimeSeries{
@@ -2039,6 +2045,192 @@ func TestRelabelWithUnsetValidationScheme(t *testing.T) {
 		},
 	}
 	testutil.Equals(t, expected, wreq)
+}
+
+func TestRelabelPerTenant(t *testing.T) {
+	t.Parallel()
+
+	dropMetric := func(regex string) block.RelabelConfigs {
+		cfgs, err := block.NewRelabelConfigs([]*relabel.Config{{
+			SourceLabels: model.LabelNames{"__name__"},
+			Action:       relabel.Drop,
+			Regex:        relabel.MustNewRegexp(regex),
+		}}, nil)
+		testutil.Ok(t, err)
+		return cfgs
+	}
+	defaultDrop := dropMetric("default_drop_.*")
+	tenantADrop := dropMetric("tenant_a_drop_.*")
+
+	// listFormat is what the list format config is parsed into.
+	listFormat := map[string]block.RelabelConfigs{
+		block.DefaultTenantRelabelConfigKey: defaultDrop,
+	}
+	perTenantFormat := map[string]block.RelabelConfigs{
+		"tenant-a":     tenantADrop,
+		"tenant-empty": {},
+	}
+	perTenantWithDefaultFormat := map[string]block.RelabelConfigs{
+		block.DefaultTenantRelabelConfigKey: defaultDrop,
+		"tenant-a":                          tenantADrop,
+		"tenant-empty":                      {},
+	}
+
+	for _, tcase := range []struct {
+		name                string
+		tenant              string
+		relabel             map[string]block.RelabelConfigs
+		inputMetricNames    []string
+		expectedMetricNames []string
+	}{
+		{
+			name:                "tenant with specific config uses it",
+			tenant:              "tenant-a",
+			relabel:             perTenantFormat,
+			inputMetricNames:    []string{"tenant_a_drop_metric", "keep_metric"},
+			expectedMetricNames: []string{"keep_metric"},
+		},
+		{
+			name:                "tenant with empty config is left untouched",
+			tenant:              "tenant-empty",
+			relabel:             perTenantFormat,
+			inputMetricNames:    []string{"tenant_a_drop_metric", "keep_metric"},
+			expectedMetricNames: []string{"tenant_a_drop_metric", "keep_metric"},
+		},
+		{
+			name:                "tenant without specific config is left untouched",
+			tenant:              "tenant-b",
+			relabel:             perTenantFormat,
+			inputMetricNames:    []string{"tenant_a_drop_metric", "keep_metric"},
+			expectedMetricNames: []string{"tenant_a_drop_metric", "keep_metric"},
+		},
+		{
+			name:                "list format config applies to any tenant",
+			tenant:              "tenant-a",
+			relabel:             listFormat,
+			inputMetricNames:    []string{"default_drop_metric", "keep_metric"},
+			expectedMetricNames: []string{"keep_metric"},
+		},
+		{
+			name:                "list format config applies to empty tenant",
+			tenant:              "",
+			relabel:             listFormat,
+			inputMetricNames:    []string{"default_drop_metric", "keep_metric"},
+			expectedMetricNames: []string{"keep_metric"},
+		},
+		{
+			name:                "no relabel configs",
+			tenant:              "tenant-no-config",
+			inputMetricNames:    []string{"any_metric"},
+			expectedMetricNames: []string{"any_metric"},
+		},
+		{
+			name:                "default config applies to tenant without specific config",
+			tenant:              "tenant-b",
+			relabel:             perTenantWithDefaultFormat,
+			inputMetricNames:    []string{"default_drop_metric", "tenant_a_drop_metric", "keep_metric"},
+			expectedMetricNames: []string{"tenant_a_drop_metric", "keep_metric"},
+		},
+		{
+			name:                "tenant specific config overrides default config",
+			tenant:              "tenant-a",
+			relabel:             perTenantWithDefaultFormat,
+			inputMetricNames:    []string{"default_drop_metric", "tenant_a_drop_metric", "keep_metric"},
+			expectedMetricNames: []string{"default_drop_metric", "keep_metric"},
+		},
+		{
+			name:                "tenant with empty config opts out of default config",
+			tenant:              "tenant-empty",
+			relabel:             perTenantWithDefaultFormat,
+			inputMetricNames:    []string{"default_drop_metric", "keep_metric"},
+			expectedMetricNames: []string{"default_drop_metric", "keep_metric"},
+		},
+	} {
+		t.Run(tcase.name, func(t *testing.T) {
+			h := NewHandler(nil, &Options{
+				RelabelConfigs: tcase.relabel,
+			})
+
+			wreq := prompb.WriteRequest{}
+			for _, name := range tcase.inputMetricNames {
+				wreq.Timeseries = append(wreq.Timeseries, prompb.TimeSeries{
+					Labels:  labelpb.ZLabelsFromPromLabels(labels.FromStrings("__name__", name)),
+					Samples: []prompb.Sample{{Timestamp: 0, Value: 1}},
+				})
+			}
+
+			h.relabel(&wreq, tcase.tenant)
+
+			testutil.Equals(t, len(tcase.expectedMetricNames), len(wreq.Timeseries))
+			for i, ts := range wreq.Timeseries {
+				gotName := labelpb.ZLabelsToPromLabels(ts.Labels).Get("__name__")
+				testutil.Equals(t, tcase.expectedMetricNames[i], gotName)
+			}
+		})
+	}
+}
+
+func TestRelabelPerTenantWithSplitTenantLabel(t *testing.T) {
+	t.Parallel()
+
+	const tenantLabelName = "thanos_tenant_id"
+
+	dropMetric := func(regex string) block.RelabelConfigs {
+		cfgs, err := block.NewRelabelConfigs([]*relabel.Config{{
+			SourceLabels: model.LabelNames{"__name__"},
+			Action:       relabel.Drop,
+			Regex:        relabel.MustNewRegexp(regex),
+		}}, nil)
+		testutil.Ok(t, err)
+		return cfgs
+	}
+
+	h := NewHandler(nil, &Options{
+		SplitTenantLabelName: tenantLabelName,
+		RelabelConfigs: map[string]block.RelabelConfigs{
+			"tenant-a":       dropMetric("tenant_a_drop"),
+			"header-tenant":  dropMetric("header_drop"),
+			"tenant-no-rule": {},
+		},
+	})
+
+	series := func(name, tenant string) prompb.TimeSeries {
+		lbls := labels.FromStrings("__name__", name)
+		if tenant != "" {
+			lbls = labels.FromStrings("__name__", name, tenantLabelName, tenant)
+		}
+		return prompb.TimeSeries{
+			Labels:  labelpb.ZLabelsFromPromLabels(lbls),
+			Samples: []prompb.Sample{{Timestamp: 0, Value: 1}},
+		}
+	}
+
+	wreq := prompb.WriteRequest{Timeseries: []prompb.TimeSeries{
+		// Split label tenant rules apply, not the header tenant's.
+		series("tenant_a_drop", "tenant-a"),
+		series("header_drop", "tenant-a"),
+		// No split label: header tenant rules apply.
+		series("header_drop", ""),
+		series("tenant_a_drop", ""),
+		// Split label tenant without rules is left untouched.
+		series("header_drop", "tenant-b"),
+		// Split label tenant with empty rules is left untouched.
+		series("tenant_a_drop", "tenant-no-rule"),
+	}}
+
+	h.relabel(&wreq, "header-tenant")
+
+	var got []string
+	for _, ts := range wreq.Timeseries {
+		lbls := labelpb.ZLabelsToPromLabels(ts.Labels)
+		got = append(got, lbls.Get("__name__")+"/"+lbls.Get(tenantLabelName))
+	}
+	testutil.Equals(t, []string{
+		"header_drop/tenant-a",
+		"tenant_a_drop/",
+		"header_drop/tenant-b",
+		"tenant_a_drop/tenant-no-rule",
+	}, got)
 }
 
 func TestGetStatsLimitParameter(t *testing.T) {

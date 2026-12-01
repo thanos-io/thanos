@@ -20,6 +20,7 @@ We use *breaking :warning:* to mark changes that are not backward compatible (re
 - [#8876](https://github.com/thanos-io/thanos/pull/8876): Query-Frontend: Reuse compatible lower-step query range cache entries by subsampling cached responses.
 - [#9056](https://github.com/thanos-io/thanos/pull/9056): *: Add `http_headers` to the HTTP client config, so Rule can send custom headers to query and Alertmanager endpoints (also available in Sidecar and Receive).
 - [#8234](https://github.com/thanos-io/thanos/pull/8234) ruler: Add flag to configure the queue for pending Alertmanager notifications
+- [#8847](https://github.com/thanos-io/thanos/pull/8847): Receive: Support per-tenant relabeling. `--receive.relabel-config`/`--receive.relabel-config-file` now also accept a map of tenant ID to relabel configs, in addition to the existing list format applied to all tenants.
 
 ### Fixed
 
