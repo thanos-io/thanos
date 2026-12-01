@@ -1316,31 +1316,56 @@ func Test_ParseRelabelConfig(t *testing.T) {
 	testutil.Equals(t, "relabel config at index 1 is empty", err.Error())
 }
 
-func Test_ParseRelabelConfigWithTenants(t *testing.T) {
-	t.Run("empty content returns no config", func(t *testing.T) {
-		global, perTenant, err := ParseRelabelConfigWithTenants(nil, nil)
+func Test_NewRelabelConfigs(t *testing.T) {
+	t.Run("validates and sets name validation scheme", func(t *testing.T) {
+		cfg := &relabel.Config{
+			SourceLabels: prommodel.LabelNames{"__name__"},
+			Action:       relabel.Drop,
+			Regex:        relabel.MustNewRegexp("a"),
+		}
+		cfgs, err := NewRelabelConfigs([]*relabel.Config{cfg}, nil)
 		testutil.Ok(t, err)
-		testutil.Assert(t, global == nil, "expected nil global config")
-		testutil.Assert(t, perTenant == nil, "expected nil per-tenant config")
-
-		global, perTenant, err = ParseRelabelConfigWithTenants([]byte(""), nil)
-		testutil.Ok(t, err)
-		testutil.Assert(t, global == nil, "expected nil global config")
-		testutil.Assert(t, perTenant == nil, "expected nil per-tenant config")
+		testutil.Equals(t, RelabelConfigs{cfg}, cfgs)
+		testutil.Equals(t, prommodel.UTF8Validation, cfgs[0].NameValidationScheme)
 	})
 
-	t.Run("global list format", func(t *testing.T) {
+	t.Run("rejects empty entry", func(t *testing.T) {
+		_, err := NewRelabelConfigs([]*relabel.Config{nil}, nil)
+		testutil.NotOk(t, err)
+		testutil.Equals(t, "relabel config at index 0 is empty", err.Error())
+	})
+
+	t.Run("rejects unsupported action", func(t *testing.T) {
+		_, err := NewRelabelConfigs([]*relabel.Config{{Action: relabel.LabelMap, Regex: relabel.MustNewRegexp("(.*)"), Replacement: "$1"}}, SelectorSupportedRelabelActions)
+		testutil.NotOk(t, err)
+		testutil.Equals(t, "unsupported relabel action: labelmap", err.Error())
+	})
+}
+
+func Test_ParseRelabelConfigWithTenants(t *testing.T) {
+	t.Run("empty content returns no config", func(t *testing.T) {
+		relabelConfigs, err := ParseRelabelConfigWithTenants(nil, nil)
+		testutil.Ok(t, err)
+		testutil.Assert(t, relabelConfigs == nil, "expected nil config")
+
+		relabelConfigs, err = ParseRelabelConfigWithTenants([]byte(""), nil)
+		testutil.Ok(t, err)
+		testutil.Assert(t, relabelConfigs == nil, "expected nil config")
+	})
+
+	t.Run("list format is returned under the default key", func(t *testing.T) {
 		content := []byte(`
 - source_labels: [__name__]
   action: drop
   regex: "global_drop_.*"
 `)
-		global, perTenant, err := ParseRelabelConfigWithTenants(content, nil)
+		relabelConfigs, err := ParseRelabelConfigWithTenants(content, nil)
 		testutil.Ok(t, err)
-		testutil.Assert(t, perTenant == nil, "expected nil per-tenant config for global format")
-		testutil.Equals(t, 1, len(global))
-		testutil.Equals(t, relabel.Drop, global[0].Action)
-		testutil.Equals(t, prommodel.LabelNames{"__name__"}, global[0].SourceLabels)
+		testutil.Equals(t, 1, len(relabelConfigs))
+		defaultCfgs := relabelConfigs[DefaultTenantRelabelConfigKey]
+		testutil.Equals(t, 1, len(defaultCfgs))
+		testutil.Equals(t, relabel.Drop, defaultCfgs[0].Action)
+		testutil.Equals(t, prommodel.LabelNames{"__name__"}, defaultCfgs[0].SourceLabels)
 	})
 
 	t.Run("per-tenant map format", func(t *testing.T) {
@@ -1354,13 +1379,14 @@ tenant-b:
     action: keep
     regex: "tenant_b_keep_.*"
 `)
-		global, perTenant, err := ParseRelabelConfigWithTenants(content, nil)
+		relabelConfigs, err := ParseRelabelConfigWithTenants(content, nil)
 		testutil.Ok(t, err)
-		testutil.Assert(t, global == nil, "expected nil global config for per-tenant format")
-		testutil.Equals(t, 2, len(perTenant))
-		testutil.Equals(t, 1, len(perTenant["tenant-a"]))
-		testutil.Equals(t, relabel.Drop, perTenant["tenant-a"][0].Action)
-		testutil.Equals(t, relabel.Keep, perTenant["tenant-b"][0].Action)
+		testutil.Equals(t, 2, len(relabelConfigs))
+		_, ok := relabelConfigs[DefaultTenantRelabelConfigKey]
+		testutil.Assert(t, !ok, "expected no default config")
+		testutil.Equals(t, 1, len(relabelConfigs["tenant-a"]))
+		testutil.Equals(t, relabel.Drop, relabelConfigs["tenant-a"][0].Action)
+		testutil.Equals(t, relabel.Keep, relabelConfigs["tenant-b"][0].Action)
 	})
 
 	t.Run("per-tenant empty list is allowed", func(t *testing.T) {
@@ -1368,11 +1394,11 @@ tenant-b:
 tenant-a: []
 tenant-b:
 `)
-		_, perTenant, err := ParseRelabelConfigWithTenants(content, nil)
+		relabelConfigs, err := ParseRelabelConfigWithTenants(content, nil)
 		testutil.Ok(t, err)
-		testutil.Equals(t, 2, len(perTenant))
-		testutil.Equals(t, 0, len(perTenant["tenant-a"]))
-		testutil.Equals(t, 0, len(perTenant["tenant-b"]))
+		testutil.Equals(t, 2, len(relabelConfigs))
+		testutil.Equals(t, 0, len(relabelConfigs["tenant-a"]))
+		testutil.Equals(t, 0, len(relabelConfigs["tenant-b"]))
 	})
 
 	t.Run("empty global entry is rejected", func(t *testing.T) {
@@ -1382,7 +1408,7 @@ tenant-b:
   regex: "a"
 -
 `)
-		_, _, err := ParseRelabelConfigWithTenants(content, nil)
+		_, err := ParseRelabelConfigWithTenants(content, nil)
 		testutil.NotOk(t, err)
 		testutil.Equals(t, "relabel config at index 1 is empty", err.Error())
 	})
@@ -1392,7 +1418,7 @@ tenant-b:
 tenant-a:
   - null
 `)
-		_, _, err := ParseRelabelConfigWithTenants(content, nil)
+		_, err := ParseRelabelConfigWithTenants(content, nil)
 		testutil.NotOk(t, err)
 		testutil.Equals(t, `tenant "tenant-a": relabel config at index 0 is empty`, err.Error())
 	})
@@ -1404,7 +1430,7 @@ tenant-a:
   source_labels: [__name__]
   target_label: shard
 `)
-		_, _, err := ParseRelabelConfigWithTenants(content, nil)
+		_, err := ParseRelabelConfigWithTenants(content, nil)
 		testutil.NotOk(t, err)
 	})
 
@@ -1415,7 +1441,7 @@ tenant-a:
     source_labels: [__name__]
     target_label: shard
 `)
-		_, _, err := ParseRelabelConfigWithTenants(content, nil)
+		_, err := ParseRelabelConfigWithTenants(content, nil)
 		testutil.NotOk(t, err)
 	})
 
@@ -1424,7 +1450,7 @@ tenant-a:
 - action: bogus
   source_labels: [__name__]
 `)
-		_, _, err := ParseRelabelConfigWithTenants(content, nil)
+		_, err := ParseRelabelConfigWithTenants(content, nil)
 		testutil.NotOk(t, err)
 		testutil.Equals(t, `parsing relabel configuration: unknown relabel action "bogus"`, err.Error())
 	})
@@ -1435,7 +1461,7 @@ tenant-a:
   source_labels: [__name__]
   regex: "("
 `)
-		_, _, err := ParseRelabelConfigWithTenants(content, nil)
+		_, err := ParseRelabelConfigWithTenants(content, nil)
 		testutil.NotOk(t, err)
 		testutil.Assert(t, strings.Contains(err.Error(), "error parsing regexp"), "unexpected error: %v", err)
 	})
@@ -1446,7 +1472,7 @@ tenant-a:
   - action: bogus
     source_labels: [__name__]
 `)
-		_, _, err := ParseRelabelConfigWithTenants(content, nil)
+		_, err := ParseRelabelConfigWithTenants(content, nil)
 		testutil.NotOk(t, err)
 		testutil.Equals(t, `parsing relabel configuration: unknown relabel action "bogus"`, err.Error())
 	})
@@ -1462,14 +1488,11 @@ tenant-a:
     action: keep
     regex: "tenant_a_keep_.*"
 `)
-		defaultCfgs, perTenant, err := ParseRelabelConfigWithTenants(content, nil)
+		relabelConfigs, err := ParseRelabelConfigWithTenants(content, nil)
 		testutil.Ok(t, err)
-		testutil.Equals(t, 1, len(defaultCfgs))
-		testutil.Equals(t, relabel.Drop, defaultCfgs[0].Action)
-		testutil.Equals(t, 1, len(perTenant))
-		_, ok := perTenant[DefaultTenantRelabelConfigKey]
-		testutil.Assert(t, !ok, "default key must not be returned as a tenant")
-		testutil.Equals(t, relabel.Keep, perTenant["tenant-a"][0].Action)
+		testutil.Equals(t, 2, len(relabelConfigs))
+		testutil.Equals(t, relabel.Drop, relabelConfigs[DefaultTenantRelabelConfigKey][0].Action)
+		testutil.Equals(t, relabel.Keep, relabelConfigs["tenant-a"][0].Action)
 	})
 
 	t.Run("invalid default config fails validation", func(t *testing.T) {
@@ -1478,13 +1501,13 @@ default:
   - action: labelmap
     regex: "(.*)"
 `)
-		_, _, err := ParseRelabelConfigWithTenants(content, SelectorSupportedRelabelActions)
+		_, err := ParseRelabelConfigWithTenants(content, SelectorSupportedRelabelActions)
 		testutil.NotOk(t, err)
 		testutil.Equals(t, `tenant "default": unsupported relabel action: labelmap`, err.Error())
 	})
 
 	t.Run("scalar content is rejected", func(t *testing.T) {
-		_, _, err := ParseRelabelConfigWithTenants([]byte(`foo`), nil)
+		_, err := ParseRelabelConfigWithTenants([]byte(`foo`), nil)
 		testutil.NotOk(t, err)
 		testutil.Equals(t, "parsing relabel configuration: expected a list of relabel configs or a map of tenant ID to relabel configs", err.Error())
 	})
@@ -1495,14 +1518,14 @@ tenant-a:
   - action: labelmap
     regex: "(.*)"
 `)
-		_, _, err := ParseRelabelConfigWithTenants(content, SelectorSupportedRelabelActions)
+		_, err := ParseRelabelConfigWithTenants(content, SelectorSupportedRelabelActions)
 		testutil.NotOk(t, err)
 		testutil.Equals(t, `tenant "tenant-a": unsupported relabel action: labelmap`, err.Error())
 	})
 
 	t.Run("malformed yaml is rejected", func(t *testing.T) {
 		content := []byte(`::: not valid yaml :::`)
-		_, _, err := ParseRelabelConfigWithTenants(content, nil)
+		_, err := ParseRelabelConfigWithTenants(content, nil)
 		testutil.NotOk(t, err)
 	})
 }

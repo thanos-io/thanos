@@ -57,17 +57,16 @@ tenant-a:
 `), 0o600))
 
 		cfg := newTestRelabelCfg(t, "--relabel-config-file="+file)
-		defaultCfgs, perTenant, err := cfg.RelabelConfigWithTenants(nil)
+		relabelConfigs, err := cfg.RelabelConfigWithTenants(nil)
 		testutil.Ok(t, err)
-		testutil.Equals(t, 1, len(defaultCfgs))
-		testutil.Equals(t, relabel.Drop, defaultCfgs[0].Action)
-		testutil.Equals(t, 1, len(perTenant))
-		testutil.Equals(t, relabel.Keep, perTenant["tenant-a"][0].Action)
+		testutil.Equals(t, 2, len(relabelConfigs))
+		testutil.Equals(t, relabel.Drop, relabelConfigs[block.DefaultTenantRelabelConfigKey][0].Action)
+		testutil.Equals(t, relabel.Keep, relabelConfigs["tenant-a"][0].Action)
 	})
 
 	t.Run("fails on content error", func(t *testing.T) {
 		cfg := newTestRelabelCfg(t, "--relabel-config-file="+filepath.Join(t.TempDir(), "missing.yaml"))
-		_, _, err := cfg.RelabelConfigWithTenants(nil)
+		_, err := cfg.RelabelConfigWithTenants(nil)
 		testutil.NotOk(t, err)
 	})
 }

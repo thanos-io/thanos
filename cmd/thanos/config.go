@@ -340,10 +340,10 @@ func (r *relabelCfg) RelabelConfig(supportedActions map[relabel.Action]struct{})
 	return block.ParseRelabelConfig(relabelContentYaml, supportedActions)
 }
 
-func (r *relabelCfg) RelabelConfigWithTenants(supportedActions map[relabel.Action]struct{}) ([]*relabel.Config, map[string][]*relabel.Config, error) {
+func (r *relabelCfg) RelabelConfigWithTenants(supportedActions map[relabel.Action]struct{}) (map[string]block.RelabelConfigs, error) {
 	relabelContentYaml, err := r.Content()
 	if err != nil {
-		return nil, nil, errors.Wrap(err, "get content of relabel configuration with tenants")
+		return nil, errors.Wrap(err, "get content of relabel configuration with tenants")
 	}
 	return block.ParseRelabelConfigWithTenants(relabelContentYaml, supportedActions)
 }

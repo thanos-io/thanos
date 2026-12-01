@@ -1401,10 +1401,29 @@ func ParseRelabelConfig(contentYaml []byte, supportedActions map[relabel.Action]
 	if err := yaml.Unmarshal(contentYaml, &relabelConfig); err != nil {
 		return nil, errors.Wrap(err, "parsing relabel configuration")
 	}
-	if err := validateRelabelConfig(relabelConfig, supportedActions); err != nil {
-		return nil, err
+	return NewRelabelConfigs(relabelConfig, supportedActions)
+}
+
+// RelabelConfigs is a list of relabel configs validated by NewRelabelConfigs.
+type RelabelConfigs []*relabel.Config
+
+// NewRelabelConfigs validates the given relabel configs and returns them as RelabelConfigs.
+// If supportedActions not specified, all relabel actions are valid.
+func NewRelabelConfigs(relabelConfig []*relabel.Config, supportedActions map[relabel.Action]struct{}) (RelabelConfigs, error) {
+	for i, cfg := range relabelConfig {
+		if cfg == nil {
+			return nil, errors.Errorf("relabel config at index %d is empty", i)
+		}
+		if err := cfg.Validate(prommodel.UTF8Validation); err != nil {
+			return nil, errors.Wrap(err, "validate relabel config")
+		}
+		if supportedActions != nil {
+			if _, ok := supportedActions[cfg.Action]; !ok {
+				return nil, errors.Errorf("unsupported relabel action: %v", cfg.Action)
+			}
+		}
 	}
-	return relabelConfig, nil
+	return RelabelConfigs(relabelConfig), nil
 }
 
 // DefaultTenantRelabelConfigKey is the reserved key of the per-tenant relabel
@@ -1413,56 +1432,44 @@ const DefaultTenantRelabelConfigKey = "default"
 
 // ParseRelabelConfigWithTenants parses relabel configuration provided either as
 // a single list applied to all tenants or as a map of tenant ID to relabel configs.
-// In the map format, the configs under DefaultTenantRelabelConfigKey are returned
-// as the default configs, applied to tenants without specific configs.
-func ParseRelabelConfigWithTenants(contentYaml []byte, supportedActions map[relabel.Action]struct{}) ([]*relabel.Config, map[string][]*relabel.Config, error) {
+// It returns relabel configs by tenant ID; the list format is returned under
+// DefaultTenantRelabelConfigKey.
+func ParseRelabelConfigWithTenants(contentYaml []byte, supportedActions map[relabel.Action]struct{}) (map[string]RelabelConfigs, error) {
 	// Detect the format first so that errors of one format are not hidden by
 	// a failed attempt at parsing the other one.
 	var probe interface{}
 	if err := yaml.Unmarshal(contentYaml, &probe); err != nil {
-		return nil, nil, errors.Wrap(err, "parsing relabel configuration")
+		return nil, errors.Wrap(err, "parsing relabel configuration")
 	}
 
 	switch probe.(type) {
 	case nil:
-		return nil, nil, nil
+		return nil, nil
 	case []interface{}:
-		global, err := ParseRelabelConfig(contentYaml, supportedActions)
-		if err != nil {
-			return nil, nil, err
+		var cfgs []*relabel.Config
+		if err := yaml.Unmarshal(contentYaml, &cfgs); err != nil {
+			return nil, errors.Wrap(err, "parsing relabel configuration")
 		}
-		return global, nil, nil
+		defaultCfgs, err := NewRelabelConfigs(cfgs, supportedActions)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]RelabelConfigs{DefaultTenantRelabelConfigKey: defaultCfgs}, nil
 	case map[interface{}]interface{}:
 		var perTenant map[string][]*relabel.Config
 		if err := yaml.Unmarshal(contentYaml, &perTenant); err != nil {
-			return nil, nil, errors.Wrap(err, "parsing relabel configuration")
+			return nil, errors.Wrap(err, "parsing relabel configuration")
 		}
+		relabelConfigs := make(map[string]RelabelConfigs, len(perTenant))
 		for tenant, cfgs := range perTenant {
-			if err := validateRelabelConfig(cfgs, supportedActions); err != nil {
-				return nil, nil, errors.Wrapf(err, "tenant %q", tenant)
+			tenantCfgs, err := NewRelabelConfigs(cfgs, supportedActions)
+			if err != nil {
+				return nil, errors.Wrapf(err, "tenant %q", tenant)
 			}
+			relabelConfigs[tenant] = tenantCfgs
 		}
-		defaultCfgs := perTenant[DefaultTenantRelabelConfigKey]
-		delete(perTenant, DefaultTenantRelabelConfigKey)
-		return defaultCfgs, perTenant, nil
+		return relabelConfigs, nil
 	default:
-		return nil, nil, errors.New("parsing relabel configuration: expected a list of relabel configs or a map of tenant ID to relabel configs")
+		return nil, errors.New("parsing relabel configuration: expected a list of relabel configs or a map of tenant ID to relabel configs")
 	}
-}
-
-func validateRelabelConfig(relabelConfig []*relabel.Config, supportedActions map[relabel.Action]struct{}) error {
-	for i, cfg := range relabelConfig {
-		if cfg == nil {
-			return errors.Errorf("relabel config at index %d is empty", i)
-		}
-		if err := cfg.Validate(prommodel.UTF8Validation); err != nil {
-			return errors.Wrap(err, "validate relabel config")
-		}
-		if supportedActions != nil {
-			if _, ok := supportedActions[cfg.Action]; !ok {
-				return errors.Errorf("unsupported relabel action: %v", cfg.Action)
-			}
-		}
-	}
-	return nil
 }

@@ -50,6 +50,7 @@ import (
 	"google.golang.org/grpc/status"
 	"google.golang.org/grpc/test/bufconn"
 
+	"github.com/thanos-io/thanos/pkg/block"
 	"github.com/thanos-io/thanos/pkg/block/metadata"
 	"github.com/thanos-io/thanos/pkg/extkingpin"
 	"github.com/thanos-io/thanos/pkg/logging"
@@ -1780,6 +1781,8 @@ func TestRelabel(t *testing.T) {
 				{
 					Action:               relabel.LabelDrop,
 					Regex:                relabel.MustNewRegexp("foo"),
+					Separator:            relabel.DefaultRelabelConfig.Separator,
+					Replacement:          relabel.DefaultRelabelConfig.Replacement,
 					NameValidationScheme: model.UTF8Validation,
 				},
 			},
@@ -1866,6 +1869,8 @@ func TestRelabel(t *testing.T) {
 				{
 					Action:               relabel.LabelDrop,
 					Regex:                relabel.MustNewRegexp("foo"),
+					Separator:            relabel.DefaultRelabelConfig.Separator,
+					Replacement:          relabel.DefaultRelabelConfig.Replacement,
 					NameValidationScheme: model.UTF8Validation,
 				},
 			},
@@ -1966,8 +1971,10 @@ func TestRelabel(t *testing.T) {
 		},
 	} {
 		t.Run(tcase.name, func(t *testing.T) {
+			relabelConfigs, err := block.NewRelabelConfigs(tcase.relabel, nil)
+			testutil.Ok(t, err)
 			h := NewHandler(nil, &Options{
-				RelabelConfigs: tcase.relabel,
+				RelabelConfigs: map[string]block.RelabelConfigs{block.DefaultTenantRelabelConfigKey: relabelConfigs},
 			})
 
 			h.relabel(&tcase.writeRequest, "")
@@ -1997,14 +2004,13 @@ func TestRelabelWithUnsetValidationScheme(t *testing.T) {
 		},
 	}
 
-	// This is what cmd/thanos/receive.go now does after YAML unmarshal.
-	// Without this call, relabel.Process() panics on UnsetValidation.
-	for _, cfg := range cfgs {
-		testutil.Ok(t, cfg.Validate(model.LegacyValidation))
-	}
+	// This is what cmd/thanos/receive.go does after YAML unmarshal.
+	// Without validation, relabel.Process() panics on UnsetValidation.
+	relabelConfigs, err := block.NewRelabelConfigs(cfgs, nil)
+	testutil.Ok(t, err)
 
 	h := NewHandler(nil, &Options{
-		RelabelConfigs: cfgs,
+		RelabelConfigs: map[string]block.RelabelConfigs{block.DefaultTenantRelabelConfigKey: relabelConfigs},
 	})
 
 	wreq := prompb.WriteRequest{
@@ -2044,70 +2050,72 @@ func TestRelabelWithUnsetValidationScheme(t *testing.T) {
 func TestRelabelPerTenant(t *testing.T) {
 	t.Parallel()
 
-	globalRelabelConfigs := []*relabel.Config{
-		{
-			SourceLabels:         model.LabelNames{"__name__"},
-			Action:               relabel.Drop,
-			Regex:                relabel.MustNewRegexp("global_drop_.*"),
-			NameValidationScheme: model.UTF8Validation,
-		},
+	dropMetric := func(regex string) block.RelabelConfigs {
+		cfgs, err := block.NewRelabelConfigs([]*relabel.Config{{
+			SourceLabels: model.LabelNames{"__name__"},
+			Action:       relabel.Drop,
+			Regex:        relabel.MustNewRegexp(regex),
+		}}, nil)
+		testutil.Ok(t, err)
+		return cfgs
 	}
+	defaultDrop := dropMetric("default_drop_.*")
+	tenantADrop := dropMetric("tenant_a_drop_.*")
 
-	tenantRelabelConfigs := map[string][]*relabel.Config{
-		"tenant-a": {
-			{
-				SourceLabels:         model.LabelNames{"__name__"},
-				Action:               relabel.Drop,
-				Regex:                relabel.MustNewRegexp("tenant_a_drop_.*"),
-				NameValidationScheme: model.UTF8Validation,
-			},
-		},
+	// listFormat is what the list format config is parsed into.
+	listFormat := map[string]block.RelabelConfigs{
+		block.DefaultTenantRelabelConfigKey: defaultDrop,
+	}
+	perTenantFormat := map[string]block.RelabelConfigs{
+		"tenant-a":     tenantADrop,
 		"tenant-empty": {},
 	}
+	perTenantWithDefaultFormat := map[string]block.RelabelConfigs{
+		block.DefaultTenantRelabelConfigKey: defaultDrop,
+		"tenant-a":                          tenantADrop,
+		"tenant-empty":                      {},
+	}
 
-	// The global configs are either the list format configs or the configs under
-	// the `default` key of the per-tenant map format.
 	for _, tcase := range []struct {
 		name                string
 		tenant              string
-		globalRelabel       []*relabel.Config
-		tenantRelabel       map[string][]*relabel.Config
+		relabel             map[string]block.RelabelConfigs
 		inputMetricNames    []string
 		expectedMetricNames []string
 	}{
 		{
 			name:                "tenant with specific config uses it",
 			tenant:              "tenant-a",
-			tenantRelabel:       tenantRelabelConfigs,
+			relabel:             perTenantFormat,
 			inputMetricNames:    []string{"tenant_a_drop_metric", "keep_metric"},
 			expectedMetricNames: []string{"keep_metric"},
 		},
 		{
 			name:                "tenant with empty config is left untouched",
 			tenant:              "tenant-empty",
-			tenantRelabel:       tenantRelabelConfigs,
+			relabel:             perTenantFormat,
 			inputMetricNames:    []string{"tenant_a_drop_metric", "keep_metric"},
 			expectedMetricNames: []string{"tenant_a_drop_metric", "keep_metric"},
 		},
 		{
 			name:                "tenant without specific config is left untouched",
 			tenant:              "tenant-b",
-			tenantRelabel:       tenantRelabelConfigs,
+			relabel:             perTenantFormat,
 			inputMetricNames:    []string{"tenant_a_drop_metric", "keep_metric"},
 			expectedMetricNames: []string{"tenant_a_drop_metric", "keep_metric"},
 		},
 		{
-			name:                "global config applies to any tenant",
+			name:                "list format config applies to any tenant",
 			tenant:              "tenant-a",
-			globalRelabel:       globalRelabelConfigs,
-			inputMetricNames:    []string{"global_drop_metric", "keep_metric"},
+			relabel:             listFormat,
+			inputMetricNames:    []string{"default_drop_metric", "keep_metric"},
 			expectedMetricNames: []string{"keep_metric"},
 		},
 		{
-			name:                "global config applies to empty tenant",
+			name:                "list format config applies to empty tenant",
 			tenant:              "",
-			globalRelabel:       globalRelabelConfigs,
-			inputMetricNames:    []string{"global_drop_metric", "keep_metric"},
+			relabel:             listFormat,
+			inputMetricNames:    []string{"default_drop_metric", "keep_metric"},
 			expectedMetricNames: []string{"keep_metric"},
 		},
 		{
@@ -2119,32 +2127,28 @@ func TestRelabelPerTenant(t *testing.T) {
 		{
 			name:                "default config applies to tenant without specific config",
 			tenant:              "tenant-b",
-			globalRelabel:       globalRelabelConfigs,
-			tenantRelabel:       tenantRelabelConfigs,
-			inputMetricNames:    []string{"global_drop_metric", "tenant_a_drop_metric", "keep_metric"},
+			relabel:             perTenantWithDefaultFormat,
+			inputMetricNames:    []string{"default_drop_metric", "tenant_a_drop_metric", "keep_metric"},
 			expectedMetricNames: []string{"tenant_a_drop_metric", "keep_metric"},
 		},
 		{
 			name:                "tenant specific config overrides default config",
 			tenant:              "tenant-a",
-			globalRelabel:       globalRelabelConfigs,
-			tenantRelabel:       tenantRelabelConfigs,
-			inputMetricNames:    []string{"global_drop_metric", "tenant_a_drop_metric", "keep_metric"},
-			expectedMetricNames: []string{"global_drop_metric", "keep_metric"},
+			relabel:             perTenantWithDefaultFormat,
+			inputMetricNames:    []string{"default_drop_metric", "tenant_a_drop_metric", "keep_metric"},
+			expectedMetricNames: []string{"default_drop_metric", "keep_metric"},
 		},
 		{
 			name:                "tenant with empty config opts out of default config",
 			tenant:              "tenant-empty",
-			globalRelabel:       globalRelabelConfigs,
-			tenantRelabel:       tenantRelabelConfigs,
-			inputMetricNames:    []string{"global_drop_metric", "keep_metric"},
-			expectedMetricNames: []string{"global_drop_metric", "keep_metric"},
+			relabel:             perTenantWithDefaultFormat,
+			inputMetricNames:    []string{"default_drop_metric", "keep_metric"},
+			expectedMetricNames: []string{"default_drop_metric", "keep_metric"},
 		},
 	} {
 		t.Run(tcase.name, func(t *testing.T) {
 			h := NewHandler(nil, &Options{
-				RelabelConfigs:       tcase.globalRelabel,
-				TenantRelabelConfigs: tcase.tenantRelabel,
+				RelabelConfigs: tcase.relabel,
 			})
 
 			wreq := prompb.WriteRequest{}
@@ -2171,18 +2175,19 @@ func TestRelabelPerTenantWithSplitTenantLabel(t *testing.T) {
 
 	const tenantLabelName = "thanos_tenant_id"
 
-	dropMetric := func(regex string) []*relabel.Config {
-		return []*relabel.Config{{
-			SourceLabels:         model.LabelNames{"__name__"},
-			Action:               relabel.Drop,
-			Regex:                relabel.MustNewRegexp(regex),
-			NameValidationScheme: model.UTF8Validation,
-		}}
+	dropMetric := func(regex string) block.RelabelConfigs {
+		cfgs, err := block.NewRelabelConfigs([]*relabel.Config{{
+			SourceLabels: model.LabelNames{"__name__"},
+			Action:       relabel.Drop,
+			Regex:        relabel.MustNewRegexp(regex),
+		}}, nil)
+		testutil.Ok(t, err)
+		return cfgs
 	}
 
 	h := NewHandler(nil, &Options{
 		SplitTenantLabelName: tenantLabelName,
-		TenantRelabelConfigs: map[string][]*relabel.Config{
+		RelabelConfigs: map[string]block.RelabelConfigs{
 			"tenant-a":       dropMetric("tenant_a_drop"),
 			"header-tenant":  dropMetric("header_drop"),
 			"tenant-no-rule": {},

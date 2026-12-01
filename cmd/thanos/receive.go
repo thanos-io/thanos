@@ -229,7 +229,7 @@ func runReceive(
 		}
 	}
 
-	relabelConfig, tenantRelabelConfig, err := conf.relabelCfg.RelabelConfigWithTenants(nil)
+	relabelConfig, err := conf.relabelCfg.RelabelConfigWithTenants(nil)
 	if err != nil {
 		return errors.Wrap(err, "get relabel configuration")
 	}
@@ -289,7 +289,6 @@ func runReceive(
 		ReplicaHeader:        conf.replicaHeader,
 		ReplicationFactor:    conf.replicationFactor,
 		RelabelConfigs:       relabelConfig,
-		TenantRelabelConfigs: tenantRelabelConfig,
 		ReceiverMode:         receiveMode,
 		Tracer:               tracer,
 		TLSConfig:            rwTLSConfig,
