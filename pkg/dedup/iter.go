@@ -198,7 +198,31 @@ func (s *dedupSeries) Labels() labels.Labels {
 	return s.lset
 }
 
+// AggregatedCounterSeries is implemented by series that read downsampled
+// counter aggregates. Each replica's counter aggregate is cumulative from its
+// own start, so a lower value after a replica switch is an offset between the
+// replicas, not a counter reset.
+type AggregatedCounterSeries interface {
+	AggregatedCounter() bool
+}
+
+func isAggregatedCounter(s storage.Series) bool {
+	a, ok := s.(AggregatedCounterSeries)
+	return ok && a.AggregatedCounter()
+}
+
 func (s *dedupSeries) Iterator(_ chunkenc.Iterator) chunkenc.Iterator {
+	// On downsampled counter aggregates a replica switch keeps the chunk's
+	// counter reset hints: clearing them would make PromQL detect resets by
+	// value and count the offset between replicas as a reset.
+	keepResetHints := false
+	for _, r := range s.replicas {
+		if isAggregatedCounter(r) {
+			keepResetHints = true
+			break
+		}
+	}
+
 	var it adjustableSeriesIterator
 	if s.isCounter {
 		it = &counterErrAdjustSeriesIterator{Iterator: s.replicas[0].Iterator(nil)}
@@ -213,7 +237,9 @@ func (s *dedupSeries) Iterator(_ chunkenc.Iterator) chunkenc.Iterator {
 		} else {
 			replicaIter = noopAdjustableSeriesIterator{Iterator: o.Iterator(nil)}
 		}
-		it = newDedupSeriesIterator(it, replicaIter)
+		dit := newDedupSeriesIterator(it, replicaIter)
+		dit.keepResetHints = keepResetHints
+		it = dit
 	}
 
 	return it
@@ -288,6 +314,9 @@ type dedupSeriesIterator struct {
 	// switched is true when the current sample comes from a different replica
 	// than the previous one.
 	switched bool
+	// keepResetHints disables the hint reset on a replica switch; see
+	// AggregatedCounterSeries.
+	keepResetHints bool
 
 	penA, penB int64
 	useA       bool
@@ -310,7 +339,7 @@ func (it *dedupSeriesIterator) Next() chunkenc.ValueType {
 	lastUseA := it.useA
 	prevIter, hadSample := it.lastIter, it.lastT != math.MinInt64
 	defer func() {
-		it.switched = hadSample && it.lastIter != prevIter
+		it.switched = hadSample && it.lastIter != prevIter && !it.keepResetHints
 		if it.useA != lastUseA && isFloatVal {
 			// We switched replicas.
 			// Ensure values are correct bases on value before At.
