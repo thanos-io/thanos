@@ -1531,9 +1531,9 @@ func (h *Handler) relabel(wreq *prompb.WriteRequest, tenant string) {
 	wreq.Timeseries = timeSeries
 }
 
-// relabelConfigsFor returns the relabel configs of the tenant the series will be
-// stored under, which is the split tenant label when present. Tenants without
-// specific relabel configs use the ones under block.DefaultTenantRelabelConfigKey.
+// relabelConfigsFor returns the relabel configs of the series tenant, taken from
+// the split tenant label before relabeling when present. Tenants without specific
+// relabel configs use the ones under block.DefaultTenantRelabelConfigKey.
 func (h *Handler) relabelConfigsFor(tenant string, lbls labels.Labels) block.RelabelConfigs {
 	// Skip resolving the tenant when the same relabel configs apply to every tenant.
 	if defaultCfgs, ok := h.options.RelabelConfigs[block.DefaultTenantRelabelConfigKey]; ok && len(h.options.RelabelConfigs) == 1 {

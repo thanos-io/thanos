@@ -380,7 +380,7 @@ The configuration is either a list of relabel rules applied to every tenant:
   action: drop
 ```
 
-or a map of tenant ID to relabel rules. The tenant of a series is the one it will be stored under, so when `--receive.split-tenant-label-name` is set, the value of that label takes precedence over the tenant of the request. The reserved `default` key holds the rules applied to tenants without specific rules. A tenant with specific rules does not get the `default` ones, and a tenant mapped to an empty list is not relabeled. Without a `default` key, tenants without specific rules are not relabeled:
+or a map of tenant ID to relabel rules. The reserved `default` key holds the rules applied to tenants without specific rules. A tenant with specific rules does not get the `default` ones, and a tenant mapped to an empty list is not relabeled. Without a `default` key, tenants without specific rules are not relabeled:
 
 ```yaml
 default:
@@ -397,6 +397,8 @@ tenant-b:
     action: keep
 tenant-c: []
 ```
+
+When `--receive.split-tenant-label-name` is set, the per-tenant rules are selected using the value of that label as received, which takes precedence over the tenant of the request. Relabeling happens before the split, so if the rules modify or drop that label, the series is stored under the resulting tenant, not the one whose rules were applied.
 
 ## Quorum
 
