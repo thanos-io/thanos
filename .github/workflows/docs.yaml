@@ -32,15 +32,22 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-go-
 
-      - uses: actions/cache@0c907a75c2c80ebcb7f088228285e798b750cf8f # v4.2.1
+      - uses: actions/cache/restore@0c907a75c2c80ebcb7f088228285e798b750cf8f # v4.2.1
         with:
           path: .mdoxcache
-          key: ${{ runner.os }}-mdox-${{ hashFiles('docs/**/*.md', 'examples/**/*.md', 'mixin/**/*.md', '*.md') }}
+          key: ${{ runner.os }}-mdox-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
             ${{ runner.os }}-mdox-
 
       - name: Check docs
         run: make check-docs
+
+      # Save the link cache even when the check fails, so that the next run does not re-check the links that passed.
+      - uses: actions/cache/save@0c907a75c2c80ebcb7f088228285e798b750cf8f # v4.2.1
+        if: always()
+        with:
+          path: .mdoxcache
+          key: ${{ runner.os }}-mdox-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Check examples
         run: make check-examples
