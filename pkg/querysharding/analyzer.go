@@ -115,6 +115,11 @@ func (a *QueryAnalyzer) Analyze(query string) (QueryAnalysis, error) {
 					return errNotShardable
 				case "histogram_quantile", "histogram_quantiles", "histogram_fraction":
 					analysis = analysis.scopeToLabels([]string{"le"}, false)
+				case "info":
+					// info() matches series on the identifying labels job and instance
+					// (promql/info.go) and adds the data labels of the info series, so only
+					// job and instance can be sharded on.
+					analysis = analysis.scopeToLabels([]string{"job", "instance"}, true)
 				}
 			}
 		case *parser.BinaryExpr:

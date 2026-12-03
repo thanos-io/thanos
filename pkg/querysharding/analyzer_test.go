@@ -85,6 +85,10 @@ http_requests_total`,
 			expression: `histogram_quantiles(sum by (le) (rate(http_requests_duration_seconds_bucket[5m])), "quantile", 0.5, 0.9)`,
 		},
 		{
+			name:       "info, data label is not shardable",
+			expression: `sum by (cluster) (info(up))`,
+		},
+		{
 			name:       "sum by le together with histogram_quantile in binary expression",
 			expression: `sum by (le) (http_requests_duration_seconds_bucket) + histogram_quantile(0.99, http_requests_duration_seconds_bucket)`,
 		},
@@ -158,6 +162,16 @@ sum by (container) (
 			name:           "histogram quantiles",
 			expression:     `histogram_quantiles(sum(rate(metric[1m])) by (le, cluster), "quantile", 0.5, 0.9)`,
 			shardingLabels: []string{"cluster"},
+		},
+		{
+			name:           "info",
+			expression:     "info(up)",
+			shardingLabels: []string{"instance", "job"},
+		},
+		{
+			name:           "info, only job and instance are sharding labels",
+			expression:     "sum by (job, cluster) (info(up))",
+			shardingLabels: []string{"job"},
 		},
 		{
 			name:           "subquery",
