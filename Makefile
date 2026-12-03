@@ -41,19 +41,22 @@ BUILD_DOCKER_ARCHS = $(addprefix docker-build-,$(DOCKER_ARCHS))
 TEST_DOCKER_ARCHS  = $(addprefix docker-test-,$(DOCKER_ARCHS))
 PUSH_DOCKER_ARCHS  = $(addprefix docker-push-,$(DOCKER_ARCHS))
 # Image variant handled by the docker-build, docker-test, docker-push and docker-manifest targets.
-# The busybox variant is the default one: it is built from Dockerfile.multi-arch and published without a tag suffix.
-# Any other variant <name> is built from Dockerfile.<name> and published with a "-<name>" tag suffix,
-# e.g. `make docker-build DOCKER_IMAGE_VARIANT=distroless` builds the images for v0.40.0-distroless.
+# busybox (default): built from Dockerfile.multi-arch and published without a tag suffix.
+# distroless: built from Dockerfile.distroless and published with a "-distroless" tag suffix, e.g. v0.40.0-distroless.
 DOCKER_IMAGE_VARIANT ?= busybox
 ifeq ($(DOCKER_IMAGE_VARIANT), busybox)
 DOCKER_VARIANT_DOCKERFILE  := Dockerfile.multi-arch
 DOCKER_VARIANT_TAG_SUFFIX  :=
+DOCKER_VARIANT_USER        := 1001
 # The busybox base image is pinned per architecture, see .busybox-versions.
 DOCKER_VARIANT_BUILD_ARGS   = --build-arg BASE_DOCKER_SHA="$($*)"
-else
-DOCKER_VARIANT_DOCKERFILE  := Dockerfile.$(DOCKER_IMAGE_VARIANT)
-DOCKER_VARIANT_TAG_SUFFIX  := -$(DOCKER_IMAGE_VARIANT)
+else ifeq ($(DOCKER_IMAGE_VARIANT), distroless)
+DOCKER_VARIANT_DOCKERFILE  := Dockerfile.distroless
+DOCKER_VARIANT_TAG_SUFFIX  := -distroless
+DOCKER_VARIANT_USER        := 65532
 DOCKER_VARIANT_BUILD_ARGS   =
+else
+$(error Unsupported DOCKER_IMAGE_VARIANT "$(DOCKER_IMAGE_VARIANT)", must be busybox or distroless)
 endif
 DOCKER_VARIANT_IMAGE_TAG   = $(DOCKER_IMAGE_TAG)$(DOCKER_VARIANT_TAG_SUFFIX)
 
@@ -239,8 +242,12 @@ $(BUILD_DOCKER_ARCHS): docker-build-%:
 
 .PHONY: docker-test $(TEST_DOCKER_ARCHS)
 docker-test: $(TEST_DOCKER_ARCHS)
+# Under QEMU an image runs even if it was built for the wrong architecture, so the platform and user are checked explicitly.
 $(TEST_DOCKER_ARCHS): docker-test-%:
 	@echo ">> testing image thanos-linux-$*$(DOCKER_VARIANT_TAG_SUFFIX)"
+	@image_info="$$(docker image inspect --format '{{.Os}}/{{.Architecture}} user={{.Config.User}}' "thanos-linux-$*$(DOCKER_VARIANT_TAG_SUFFIX)")" && \
+		test "$$image_info" = "linux/$* user=$(DOCKER_VARIANT_USER)" || \
+		{ echo >&2 "unexpected image platform or user: got '$$image_info', want 'linux/$* user=$(DOCKER_VARIANT_USER)'"; exit 1; }
 	@docker run --rm --platform "linux/$*" "thanos-linux-$*$(DOCKER_VARIANT_TAG_SUFFIX)" --help
 
 .PHONY: docker-e2e
