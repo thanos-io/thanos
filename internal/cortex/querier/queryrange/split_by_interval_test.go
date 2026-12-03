@@ -418,3 +418,20 @@ func Test_evaluateAtModifier(t *testing.T) {
 		require.Equal(t, expectedExpr.String(), out)
 	})
 }
+
+func Test_evaluateRangeFunction(t *testing.T) {
+	// 100000 seconds between start and end.
+	const start, end = int64(1546300800), int64(1646300800)
+	for _, tt := range []struct{ in, expected string }{
+		{`sum_over_time(http_requests_total[range() / 10])`, `sum_over_time(http_requests_total[100000 / 10])`},
+		{`http_requests_total offset -range()`, `http_requests_total offset -100000`},
+		{`max_over_time(http_requests_total[range():step()] offset max_of(range(), 1h))`, `max_over_time(http_requests_total[100000:step()] offset max_of(100000, 1h))`},
+		{`rate(http_requests_total[2 * step()])`, `rate(http_requests_total[2 * step()])`},
+	} {
+		t.Run(tt.in, func(t *testing.T) {
+			out, err := EvaluateAtModifierFunction(tt.in, start, end)
+			require.NoError(t, err)
+			require.Equal(t, tt.expected, out)
+		})
+	}
+}
