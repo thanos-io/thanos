@@ -77,6 +77,18 @@ http_requests_total`,
 			expression: `sum by (le) (histogram_quantile(0.99, http_requests_duration_seconds_bucket))`,
 		},
 		{
+			name:       "sum by le inside histogram_fraction, not shardable",
+			expression: `histogram_fraction(0, 0.7, sum by (le) (rate(http_requests_duration_seconds_bucket[5m])))`,
+		},
+		{
+			name:       "sum by le inside histogram_quantiles, not shardable",
+			expression: `histogram_quantiles(sum by (le) (rate(http_requests_duration_seconds_bucket[5m])), "quantile", 0.5, 0.9)`,
+		},
+		{
+			name:       "info, data label is not shardable",
+			expression: `sum by (cluster) (info(up))`,
+		},
+		{
 			name:       "sum by le together with histogram_quantile in binary expression",
 			expression: `sum by (le) (http_requests_duration_seconds_bucket) + histogram_quantile(0.99, http_requests_duration_seconds_bucket)`,
 		},
@@ -140,6 +152,26 @@ sum by (container) (
 			name:           "histogram quantile",
 			expression:     "histogram_quantile(0.95, sum(rate(metric[1m])) by (le, cluster))",
 			shardingLabels: []string{"cluster"},
+		},
+		{
+			name:           "histogram fraction",
+			expression:     "histogram_fraction(0, 0.7, sum(rate(metric[1m])) by (le, cluster))",
+			shardingLabels: []string{"cluster"},
+		},
+		{
+			name:           "histogram quantiles",
+			expression:     `histogram_quantiles(sum(rate(metric[1m])) by (le, cluster), "quantile", 0.5, 0.9)`,
+			shardingLabels: []string{"cluster"},
+		},
+		{
+			name:           "info",
+			expression:     "info(up)",
+			shardingLabels: []string{"instance", "job"},
+		},
+		{
+			name:           "info, only job and instance are sharding labels",
+			expression:     "sum by (job, cluster) (info(up))",
+			shardingLabels: []string{"job"},
 		},
 		{
 			name:           "subquery",
@@ -286,7 +318,7 @@ http_requests_total`,
 
 	for _, test := range nonShardable {
 		t.Run(test.name, func(t *testing.T) {
-			analyzer := NewQueryAnalyzer(parser.NewParser(parser.Options{}))
+			analyzer := NewQueryAnalyzer(parser.NewParser(parser.Options{EnableExperimentalFunctions: true}))
 			analysis, err := analyzer.Analyze(test.expression)
 			require.NoError(t, err)
 			require.False(t, analysis.IsShardable())
@@ -295,7 +327,7 @@ http_requests_total`,
 
 	for _, test := range shardableByLabels {
 		t.Run(test.name, func(t *testing.T) {
-			analyzer := NewQueryAnalyzer(parser.NewParser(parser.Options{}))
+			analyzer := NewQueryAnalyzer(parser.NewParser(parser.Options{EnableExperimentalFunctions: true}))
 			analysis, err := analyzer.Analyze(test.expression)
 			require.NoError(t, err)
 			require.True(t, analysis.IsShardable())
@@ -309,7 +341,7 @@ http_requests_total`,
 
 	for _, test := range shardableWithoutLabels {
 		t.Run(test.name, func(t *testing.T) {
-			analyzer := NewQueryAnalyzer(parser.NewParser(parser.Options{}))
+			analyzer := NewQueryAnalyzer(parser.NewParser(parser.Options{EnableExperimentalFunctions: true}))
 			analysis, err := analyzer.Analyze(test.expression)
 			require.NoError(t, err)
 			require.True(t, analysis.IsShardable())
