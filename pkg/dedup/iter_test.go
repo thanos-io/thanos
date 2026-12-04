@@ -293,6 +293,86 @@ func TestOverlapSplitSet(t *testing.T) {
 	testutil.Equals(t, exp, got)
 }
 
+func xorAggrChunk(t *testing.T, mint, maxt, step int64) storepb.AggrChunk {
+	t.Helper()
+	c := chunkenc.NewXORChunk()
+	a, err := c.Appender()
+	testutil.Ok(t, err)
+	for ts := mint; ts <= maxt; ts += step {
+		a.Append(0, ts, float64(ts))
+	}
+	return storepb.AggrChunk{MinTime: mint, MaxTime: maxt, Raw: &storepb.Chunk{Type: storepb.Chunk_XOR, Data: c.Bytes()}}
+}
+
+func TestOverlapSplitSet_DoesNotChainChunkStartingJustAfterAnotherReplicasChunk(t *testing.T) {
+	// Replicas A and B scrape every 15s, B 11ms after A. B cut its chunk one sample before A did, and B's older
+	// chunk is outside the query window. B's newer chunk starts 11ms after A's older chunk ends.
+	a1 := xorAggrChunk(t, 0, 135000, 15000)
+	b1 := xorAggrChunk(t, 135011, 285011, 15000)
+	a2 := xorAggrChunk(t, 150000, 285000, 15000)
+
+	input := []chunkedSeries{{lset: labels.FromStrings("a", "1"), chunks: []storepb.AggrChunk{a1, b1, a2}}}
+	exp := []chunkedSeries{
+		{lset: labels.FromStrings("a", "1"), chunks: []storepb.AggrChunk{a1, a2}},
+		{lset: labels.FromStrings("a", "1"), chunks: []storepb.AggrChunk{b1}},
+	}
+
+	got := toChunkedSeriesSlice(t, NewOverlapSplit(newChunkedSeriesSet(input)))
+	testutil.Equals(t, exp, got)
+}
+
+func TestOverlapSplitSet_ChainsRawChunkJustAfterDownsampledChunk(t *testing.T) {
+	// A 5m downsampled chunk whose last aggregate is capped at the last raw sample, followed by the same replica's
+	// raw data 15s later, where the store hands a downsampled range over to raw blocks.
+	agg := xorAggrChunk(t, 0, 1200000, 300000)
+	agg.Count, agg.Counter, agg.Raw = agg.Raw, agg.Raw, nil
+	raw := xorAggrChunk(t, 1215000, 1500000, 15000)
+
+	input := []chunkedSeries{{lset: labels.FromStrings("a", "1"), chunks: []storepb.AggrChunk{agg, raw}}}
+	exp := []chunkedSeries{{lset: labels.FromStrings("a", "1"), chunks: []storepb.AggrChunk{agg, raw}}}
+
+	got := toChunkedSeriesSlice(t, NewOverlapSplit(newChunkedSeriesSet(input)))
+	testutil.Equals(t, exp, got)
+}
+
+func TestOverlapSplitSet_DoesNotChainRawChunkStartingJustAfterAnotherReplicasDownsampledChunk(t *testing.T) {
+	// Replica A returns downsampled data up to 1200s, then raw data from 1215s. Replica B returns only raw data,
+	// starting 11ms after A's downsampled chunk ends.
+	aggA := xorAggrChunk(t, 0, 1200000, 300000)
+	aggA.Count, aggA.Counter, aggA.Raw = aggA.Raw, aggA.Raw, nil
+	rawB := xorAggrChunk(t, 1200011, 1500011, 15000)
+	rawA := xorAggrChunk(t, 1215000, 1500000, 15000)
+
+	input := []chunkedSeries{{lset: labels.FromStrings("a", "1"), chunks: []storepb.AggrChunk{aggA, rawB, rawA}}}
+	exp := []chunkedSeries{
+		{lset: labels.FromStrings("a", "1"), chunks: []storepb.AggrChunk{aggA, rawA}},
+		{lset: labels.FromStrings("a", "1"), chunks: []storepb.AggrChunk{rawB}},
+	}
+
+	got := toChunkedSeriesSlice(t, NewOverlapSplit(newChunkedSeriesSet(input)))
+	testutil.Equals(t, exp, got)
+}
+
+func TestOverlapSplitSet_ChainsChunkAfterSparseChunkOfSameReplica(t *testing.T) {
+	// The target was down for most of the first chunk: one sample at 0, then 15s samples from 600s to 885s.
+	// The next chunk starts a normal 15s later.
+	c := chunkenc.NewXORChunk()
+	a, err := c.Appender()
+	testutil.Ok(t, err)
+	a.Append(0, 0, 0)
+	for ts := int64(600000); ts <= 885000; ts += 15000 {
+		a.Append(0, ts, float64(ts))
+	}
+	sparse := storepb.AggrChunk{MinTime: 0, MaxTime: 885000, Raw: &storepb.Chunk{Type: storepb.Chunk_XOR, Data: c.Bytes()}}
+	next := xorAggrChunk(t, 900000, 1050000, 15000)
+
+	input := []chunkedSeries{{lset: labels.FromStrings("a", "1"), chunks: []storepb.AggrChunk{sparse, next}}}
+	exp := []chunkedSeries{{lset: labels.FromStrings("a", "1"), chunks: []storepb.AggrChunk{sparse, next}}}
+
+	got := toChunkedSeriesSlice(t, NewOverlapSplit(newChunkedSeriesSet(input)))
+	testutil.Equals(t, exp, got)
+}
+
 func TestIsCounter(t *testing.T) {
 	for _, tc := range []struct {
 		f        string

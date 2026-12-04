@@ -4,6 +4,7 @@
 package dedup
 
 import (
+	"encoding/binary"
 	"math"
 
 	"github.com/prometheus/prometheus/model/histogram"
@@ -86,9 +87,8 @@ func (o *overlapSplitSet) Next() bool {
 
 chunksLoop:
 	for i := 1; i < len(chunks); i++ {
-		currMinTime := chunks[i].MinTime
 		for ri := range o.replicas {
-			if len(o.replicas[ri]) == 0 || o.replicas[ri][len(o.replicas[ri])-1].MaxTime < currMinTime {
+			if len(o.replicas[ri]) == 0 || canFollow(o.replicas[ri][len(o.replicas[ri])-1], chunks[i]) {
 				o.replicas[ri] = append(o.replicas[ri], chunks[i])
 				continue chunksLoop
 			}
@@ -96,6 +96,48 @@ chunksLoop:
 		o.replicas = append(o.replicas, []storepb.AggrChunk{chunks[i]}) // Not found, add to a new "fake" series.
 	}
 	return true
+}
+
+// canFollow reports whether next may continue the fake series that ends with prev.
+// Consecutive chunks of one replica are a scrape interval apart. A chunk of another replica that scrapes at
+// nearly the same time can start just after prev ends. Chaining it onto prev would join two replicas in one
+// series, and when the later replica read a slightly lower counter value, PromQL would see a counter reset.
+// So next must start at least half of the raw sample interval after prev ends. The interval is the smaller of
+// prev's and next's average raw sample intervals, so a chunk made sparse by missed scrapes doesn't inflate it.
+// Downsampled chunks are skipped: a downsampled range hands over to the same replica's raw data about one raw
+// interval later, well under one aggregation interval.
+// TODO: two consecutive sparse chunks of one replica can still be split apart.
+func canFollow(prev, next storepb.AggrChunk) bool {
+	if prev.MaxTime >= next.MinTime {
+		return false
+	}
+	var interval int64
+	var ok bool
+	if prev.Raw != nil {
+		interval, ok = avgSampleInterval(prev.Raw, prev.MinTime, prev.MaxTime)
+	}
+	if next.Raw != nil {
+		if ni, nok := avgSampleInterval(next.Raw, next.MinTime, next.MaxTime); nok && (!ok || ni < interval) {
+			interval, ok = ni, true
+		}
+	}
+	if !ok {
+		return true
+	}
+	return next.MinTime-prev.MaxTime >= interval/2
+}
+
+// avgSampleInterval returns the average time between samples in a chunk spanning [mint, maxt]. Every Prometheus
+// chunk encoding starts with its sample count as a big-endian uint16.
+func avgSampleInterval(c *storepb.Chunk, mint, maxt int64) (int64, bool) {
+	if len(c.Data) < 2 {
+		return 0, false
+	}
+	n := int64(binary.BigEndian.Uint16(c.Data))
+	if n < 2 {
+		return 0, false
+	}
+	return (maxt - mint) / (n - 1), true
 }
 
 func (o *overlapSplitSet) At() (labels.Labels, []storepb.AggrChunk) {

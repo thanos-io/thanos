@@ -1216,6 +1216,59 @@ func TestQuerierWithDedupUnderstoodByPromQL_Rate(t *testing.T) {
 	})
 }
 
+// Two HA replicas scrape the same counter 11ms apart and cut their chunks one sample apart. The store returns only
+// the chunks that overlap the query window, so replica B's older chunk is missing and its newer chunk starts 11ms
+// after replica A's older chunk ends. Dedup must not read that as one series, or B's slightly lower value looks
+// like a counter reset and rate() adds the whole counter.
+func TestQuerierWithDedup_RateIgnoresChunkCutsMisalignedAcrossReplicas(t *testing.T) {
+	t.Parallel()
+
+	const (
+		interval   = int64(15000)
+		replicaLag = int64(11)
+		base       = 1_000_000.0
+		perScrape  = 165.0 // 11/s at a 15s interval.
+	)
+	replicaSamples := func(lag int64, valueOffset float64, from, to int) []sample {
+		var s []sample
+		for k := from; k <= to; k++ {
+			s = append(s, sample{t: int64(k)*interval + lag, v: base + perScrape*float64(k) + valueOffset})
+		}
+		return s
+	}
+
+	storeA := &testStoreServer{resps: []*storepb.SeriesResponse{
+		storeSeriesResponse(t, labels.FromStrings("__name__", "m", "r", "a"), replicaSamples(0, 0, 0, 9), replicaSamples(0, 0, 10, 19)),
+	}}
+	// Replica B reads one count less than A even though it scrapes later, and it cut its chunk one sample earlier
+	// (after k=8). Its chunk with k<=8 ends before the query window, so the store does not return it.
+	storeB := &testStoreServer{resps: []*storepb.SeriesResponse{
+		storeSeriesResponse(t, labels.FromStrings("__name__", "m", "r", "b"), replicaSamples(replicaLag, -1, 9, 19)),
+	}}
+
+	logger := log.NewNopLogger()
+	timeout := 5 * time.Second
+	q := newQuerier(logger, 0, 20*interval, dedup.AlgorithmPenalty, []string{"r"}, nil, newProxyStore(storeA, storeB), true, 0, true, false, gate.New(2), timeout, nil, NoopSeriesStatsReporter, 1)
+	t.Cleanup(func() { testutil.Ok(t, q.Close()) })
+
+	e := promql.NewEngine(promql.EngineOpts{
+		Logger:     logutil.GoKitLogToSlog(logger),
+		Timeout:    timeout,
+		MaxSamples: math.MaxInt64,
+	})
+	// The window (130s, 190s] starts after B's missing chunk ends (120.011s) and before A's first chunk ends (135s).
+	qry, err := e.NewInstantQuery(context.Background(), &mockedQueryable{querier: q}, promql.NewPrometheusQueryOpts(false, 0, nil), `rate(m[1m])`, timestamp.Time(190000))
+	testutil.Ok(t, err)
+	t.Cleanup(qry.Close)
+
+	r := qry.Exec(context.Background())
+	testutil.Ok(t, r.Err)
+	vec, err := r.Vector()
+	testutil.Ok(t, err)
+	testutil.Equals(t, 1, len(vec))
+	testutil.Assert(t, math.Abs(vec[0].F-11) < 0.5, "expected a rate of about 11/s, got %v", vec[0].F)
+}
+
 const hackyStaleMarker = float64(-99999999)
 
 func expandSeries(t testing.TB, it chunkenc.Iterator) (res []sample) {
