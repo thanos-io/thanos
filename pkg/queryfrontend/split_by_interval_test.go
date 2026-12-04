@@ -271,7 +271,7 @@ func TestSplitQueryPreservesStepAlignmentLocation(t *testing.T) {
 		StepAlignmentLocation: location,
 	}
 
-	requests, err := splitQuery(input, day)
+	requests, err := splitQuery(input, day, nil)
 	require.NoError(t, err)
 	require.Len(t, requests, 2)
 	for _, request := range requests {
