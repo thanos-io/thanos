@@ -120,6 +120,57 @@ type ruleConfig struct {
 	tsdbFloatChunkEncoding     string
 }
 
+type remoteWriteConfigReloader struct {
+	loadConfig     func() ([]byte, error)
+	applyConfig    func(*config.Config) error
+	externalLabels labels.Labels
+}
+
+func (r *remoteWriteConfigReloader) reload() error {
+	content, err := r.loadConfig()
+	if err != nil {
+		return errors.Wrap(err, "load remote write config")
+	}
+
+	cfg, err := parseRemoteWriteConfig(content, r.externalLabels)
+	if err != nil {
+		return err
+	}
+
+	return r.applyConfig(cfg)
+}
+
+func reloadRemoteWriteConfig(logger log.Logger, reloader *remoteWriteConfigReloader, reloadMsg chan error) {
+	err := reloader.reload()
+	if err != nil {
+		level.Error(logger).Log("msg", "reload remote write config by webhandler failed", "err", err)
+	}
+	reloadMsg <- err
+}
+
+func remoteWriteReloadHandler(remoteWriteReloadWebhandler chan chan error) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		reloadMsg := make(chan error)
+		remoteWriteReloadWebhandler <- reloadMsg
+		if err := <-reloadMsg; err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+		}
+	}
+}
+
+func newRemoteWriteReloadWebhandler(reloader *remoteWriteConfigReloader) chan chan error {
+	if reloader == nil {
+		return nil
+	}
+	return make(chan chan error)
+}
+
+func registerRemoteWriteReloadHandler(router *route.Router, reloadWebhandler chan chan error) {
+	if reloadWebhandler != nil {
+		router.Post("/-/reload-remote-write", remoteWriteReloadHandler(reloadWebhandler))
+	}
+}
+
 const (
 	metadataWALRecordsFeature = "metadata-wal-records"
 	typeAndUnitLabelsFeature  = "type-and-unit-labels"
@@ -492,6 +543,8 @@ func runRule(
 	if err != nil {
 		return err
 	}
+
+	var rwReloader *remoteWriteConfigReloader
 
 	enableMetadataWALRecords := hasFeature(conf.EnableFeatures, metadataWALRecordsFeature)
 	enableTypeAndUnitLabels := hasFeature(conf.EnableFeatures, typeAndUnitLabelsFeature)
@@ -1261,7 +1314,7 @@ func openStatelessRuleStorage(
 	externalLabels labels.Labels,
 	agentOpts *agent.Options,
 	enableTypeAndUnitLabels bool,
-) (storage.Storage, error) {
+) (*statelessRuleStorage, error) {
 	promCfg, err := parseRemoteWriteConfig(rwCfgYAML, externalLabels)
 	if err != nil {
 		return nil, err

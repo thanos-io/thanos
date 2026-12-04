@@ -30,6 +30,7 @@ import (
 	prommetadata "github.com/prometheus/prometheus/model/metadata"
 	writev2 "github.com/prometheus/prometheus/prompb/io/prometheus/write/v2"
 	"github.com/prometheus/prometheus/storage"
+	"github.com/prometheus/prometheus/tsdb"
 	"github.com/prometheus/prometheus/tsdb/agent"
 	"github.com/prometheus/prometheus/util/annotations"
 
@@ -188,7 +189,7 @@ func TestStatelessRuleStorageRemoteWriteReload(t *testing.T) {
 	t.Parallel()
 
 	configContent := []byte("remote_write:\n- url: http://localhost:12345/api/v1/write\n")
-	store, err := openStatelessRuleStorage(log.NewNopLogger(), prometheus.NewRegistry(), t.TempDir(), configContent, labels.EmptyLabels(), agent.DefaultOptions())
+	store, err := openStatelessRuleStorage(log.NewNopLogger(), prometheus.NewRegistry(), t.TempDir(), configContent, labels.EmptyLabels(), agent.DefaultOptions(), false)
 	testutil.Ok(t, err)
 	t.Cleanup(func() { testutil.Ok(t, store.Close()) })
 
