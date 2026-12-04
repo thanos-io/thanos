@@ -1216,10 +1216,9 @@ func TestQuerierWithDedupUnderstoodByPromQL_Rate(t *testing.T) {
 	})
 }
 
-// Two HA replicas scrape the same counter 11ms apart and cut their chunks one sample apart. The store returns only
-// the chunks that overlap the query window, so replica B's older chunk is missing and its newer chunk starts 11ms
-// after replica A's older chunk ends. Dedup must not read that as one series, or B's slightly lower value looks
-// like a counter reset and rate() adds the whole counter.
+// Two HA replicas scrape a counter milliseconds apart and cut their chunks one sample apart. B's older chunk is
+// outside the query window, so its newer chunk starts just after A's older chunk ends. Dedup must not chain them,
+// or B's slightly lower value reads as a counter reset and rate() adds the whole counter.
 func TestQuerierWithDedup_RateIgnoresChunkCutsMisalignedAcrossReplicas(t *testing.T) {
 	t.Parallel()
 
@@ -1240,8 +1239,8 @@ func TestQuerierWithDedup_RateIgnoresChunkCutsMisalignedAcrossReplicas(t *testin
 	storeA := &testStoreServer{resps: []*storepb.SeriesResponse{
 		storeSeriesResponse(t, labels.FromStrings("__name__", "m", "r", "a"), replicaSamples(0, 0, 0, 9), replicaSamples(0, 0, 10, 19)),
 	}}
-	// Replica B reads one count less than A even though it scrapes later, and it cut its chunk one sample earlier
-	// (after k=8). Its chunk with k<=8 ends before the query window, so the store does not return it.
+	// B reads one count less than A despite scraping later, and cut its chunk one sample earlier (after k=8), so
+	// its k<=8 chunk ends before the query window and is not returned.
 	storeB := &testStoreServer{resps: []*storepb.SeriesResponse{
 		storeSeriesResponse(t, labels.FromStrings("__name__", "m", "r", "b"), replicaSamples(replicaLag, -1, 9, 19)),
 	}}
@@ -1256,7 +1255,7 @@ func TestQuerierWithDedup_RateIgnoresChunkCutsMisalignedAcrossReplicas(t *testin
 		Timeout:    timeout,
 		MaxSamples: math.MaxInt64,
 	})
-	// The window (130s, 190s] starts after B's missing chunk ends (120.011s) and before A's first chunk ends (135s).
+	// The window (130s, 190s] starts after B's missing chunk ends and before A's first chunk ends.
 	qry, err := e.NewInstantQuery(context.Background(), &mockedQueryable{querier: q}, promql.NewPrometheusQueryOpts(false, 0, nil), `rate(m[1m])`, timestamp.Time(190000))
 	testutil.Ok(t, err)
 	t.Cleanup(qry.Close)

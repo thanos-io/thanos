@@ -99,13 +99,10 @@ chunksLoop:
 }
 
 // canFollow reports whether next may continue the fake series that ends with prev.
-// Consecutive chunks of one replica are a scrape interval apart. A chunk of another replica that scrapes at
-// nearly the same time can start just after prev ends. Chaining it onto prev would join two replicas in one
-// series, and when the later replica read a slightly lower counter value, PromQL would see a counter reset.
-// So next must start at least half of the raw sample interval after prev ends. The interval is the smaller of
-// prev's and next's average raw sample intervals, so a chunk made sparse by missed scrapes doesn't inflate it.
-// Downsampled chunks are skipped: a downsampled range hands over to the same replica's raw data about one raw
-// interval later, well under one aggregation interval.
+// One replica's consecutive chunks are about a sample interval apart, but another replica's chunk can start just
+// after prev ends. Chaining it would merge two replicas into one series, where a slightly lower counter value
+// reads as a reset. So next must start at least half a sample interval after prev ends. The interval is the
+// smaller of both chunks' average raw intervals, so a sparse chunk can't inflate it; downsampled chunks have none.
 // TODO: two consecutive sparse chunks of one replica can still be split apart.
 func canFollow(prev, next storepb.AggrChunk) bool {
 	if prev.MaxTime >= next.MinTime {
