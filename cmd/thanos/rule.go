@@ -117,7 +117,13 @@ type ruleConfig struct {
 	extendedFunctionsEnabled   bool
 	EnableFeatures             []string
 	tsdbEnableNativeHistograms bool
+	tsdbFloatChunkEncoding     string
 }
+
+const (
+	metadataWALRecordsFeature = "metadata-wal-records"
+	typeAndUnitLabelsFeature  = "type-and-unit-labels"
+)
 
 type Expression struct {
 	Expr string
@@ -172,11 +178,15 @@ func registerRule(app *extkingpin.App) {
 		PlaceHolder("<endpoint>").StringsVar(&conf.grpcQueryEndpoints)
 
 	cmd.Flag("query.enable-x-functions", "Whether to enable extended rate functions (xrate, xincrease and xdelta). Only has effect when used with Thanos engine.").Default("false").BoolVar(&conf.extendedFunctionsEnabled)
-	cmd.Flag("enable-feature", "Comma separated feature names to enable. Valid options for now: promql-experimental-functions (enables promql experimental functions for ruler)").Default("").StringsVar(&conf.EnableFeatures)
+	cmd.Flag("enable-feature", "Comma separated feature names to enable. Valid options for now: promql-experimental-functions (enables promql experimental functions for ruler), metadata-wal-records (enables metadata WAL records in stateless ruler for Remote Write 2.0), type-and-unit-labels (enables metric type and unit labels __type__ and __unit__ in ruler)").Default("").StringsVar(&conf.EnableFeatures)
 
 	cmd.Flag("tsdb.enable-native-histograms",
 		"(Deprecated) Enables the ingestion of native histograms. This flag is a no-op now and will be removed in the future. Native histogram ingestion is always enabled.").
 		Default("true").BoolVar(&conf.tsdbEnableNativeHistograms)
+
+	cmd.Flag("tsdb.float-chunk-encoding",
+		"Chunk encoding to use for float samples in local TSDB (ignored when --remote-write.config* is set for stateless mode). Supported values are: \"xor\" (default) and \"xor2\". Warning: make sure all Queriers (and any other StoreAPI clients) are already running a Thanos version with XOR2 support before changing this flag or uploading XOR2 blocks; older Queriers cannot decode XOR2 chunks, and older Thanos or Prometheus versions cannot read XOR2 blocks.").
+		Default(config.FloatChunkEncodingXOR).EnumVar(&conf.tsdbFloatChunkEncoding, config.FloatChunkEncodingXOR, config.FloatChunkEncodingXOR2)
 
 	conf.rwConfig = extflag.RegisterPathOrContent(cmd, "remote-write.config", "YAML config for the remote-write configurations, that specify servers where samples should be sent to (see https://prometheus.io/docs/prometheus/latest/configuration/configuration/#remote_write). This automatically enables stateless mode for ruler and no series will be stored in the ruler's TSDB. If an empty config (or file) is provided, the flag is ignored and ruler is run with its own TSDB.", extflag.WithEnvSubstitution())
 
@@ -196,6 +206,11 @@ func registerRule(app *extkingpin.App) {
 			return errors.Wrap(err, "parse alert query url")
 		}
 
+		floatChunkEncoding, err := parseFloatChunkEncoding(conf.tsdbFloatChunkEncoding)
+		if err != nil {
+			return err
+		}
+
 		tsdbOpts := &tsdb.Options{
 			MinBlockDuration:    int64(time.Duration(*tsdbBlockDuration) / time.Millisecond),
 			MaxBlockDuration:    int64(time.Duration(*tsdbBlockDuration) / time.Millisecond),
@@ -203,11 +218,13 @@ func registerRule(app *extkingpin.App) {
 			BlockReloadInterval: time.Minute,
 			NoLockfile:          *noLockFile,
 			WALCompression:      compressutil.ParseCompressionType(*walCompression, compression.Snappy),
+			FloatChunkEncoding:  floatChunkEncoding,
 		}
 
 		agentOpts := &agent.Options{
-			WALCompression: compressutil.ParseCompressionType(*walCompression, compression.Snappy),
-			NoLockfile:     *noLockFile,
+			WALCompression:           compressutil.ParseCompressionType(*walCompression, compression.Snappy),
+			NoLockfile:               *noLockFile,
+			EnableMetadataWALRecords: hasFeature(conf.EnableFeatures, metadataWALRecordsFeature),
 		}
 
 		// Parse and check query configuration.
@@ -476,8 +493,14 @@ func runRule(
 		return err
 	}
 
+	enableMetadataWALRecords := hasFeature(conf.EnableFeatures, metadataWALRecordsFeature)
+	enableTypeAndUnitLabels := hasFeature(conf.EnableFeatures, typeAndUnitLabelsFeature)
+
 	if len(rwCfgYAML) > 0 {
-		fanoutStore, err := openStatelessRuleStorage(logger, reg, conf.dataDir, rwCfgYAML, labelsTSDBToProm(conf.lset), agentOpts)
+		if conf.tsdbFloatChunkEncoding != "" && conf.tsdbFloatChunkEncoding != config.FloatChunkEncodingXOR {
+			level.Warn(logger).Log("msg", "--tsdb.float-chunk-encoding has no effect when --remote-write.config* (stateless mode) is set.", "encoding", conf.tsdbFloatChunkEncoding)
+		}
+		fanoutStore, err := openStatelessRuleStorage(logger, reg, conf.dataDir, rwCfgYAML, labelsTSDBToProm(conf.lset), agentOpts, enableTypeAndUnitLabels)
 		if err != nil {
 			return err
 		}
@@ -585,6 +608,16 @@ func runRule(
 		if hasFeature(conf.EnableFeatures, promqlExperimentalFunctions) {
 			level.Info(logger).Log("msg", "Experimental PromQL functions enabled.", "option", promqlExperimentalFunctions)
 		}
+		if enableMetadataWALRecords {
+			if len(rwCfgYAML) > 0 {
+				level.Info(logger).Log("msg", "Metadata WAL records enabled.", "option", metadataWALRecordsFeature)
+			} else {
+				level.Warn(logger).Log("msg", "Metadata WAL records feature has no effect without --remote-write.config* (stateless mode).", "option", metadataWALRecordsFeature)
+			}
+		}
+		if enableTypeAndUnitLabels {
+			level.Info(logger).Log("msg", "Type and unit labels enabled.", "option", typeAndUnitLabelsFeature)
+		}
 
 		// Run rule evaluation and alert notifications.
 		notifyFunc := func(ctx context.Context, expr string, alerts ...*rules.Alert) {
@@ -624,7 +657,12 @@ func runRule(
 			OutageTolerance:        conf.outageTolerance,
 			ForGracePeriod:         conf.forGracePeriod,
 			DefaultRuleQueryOffset: func() time.Duration { return conf.queryOffset },
-			Parser:                 promQLParser,
+			// Only stateless remote-write mode with --enable-feature=metadata-wal-records has a WAL watcher that consumes metadata records.
+			// Local TSDB mode still deduces and sets __type__/__unit__ labels when type-and-unit-labels is enabled.
+			AppendMetadata:          enableMetadataWALRecords && len(rwCfgYAML) > 0,
+			AutoRecordingMetadata:   true,
+			EnableTypeAndUnitLabels: enableTypeAndUnitLabels,
+			Parser:                  promQLParser,
 		}
 		if conf.ruleConcurrentEval > 1 {
 			managerOpts.MaxConcurrentEvals = conf.ruleConcurrentEval
@@ -1208,6 +1246,7 @@ func openStatelessRuleStorage(
 	rwCfgYAML []byte,
 	externalLabels labels.Labels,
 	agentOpts *agent.Options,
+	enableTypeAndUnitLabels bool,
 ) (storage.Storage, error) {
 	promCfg, err := parseRemoteWriteConfig(rwCfgYAML, externalLabels)
 	if err != nil {
@@ -1215,11 +1254,13 @@ func openStatelessRuleStorage(
 	}
 
 	slogger := logutil.GoKitLogToSlog(logger)
+	if agentOpts == nil {
+		agentOpts = agent.DefaultOptions()
+	}
 	// flushDeadline is set to 1m, but it is for metadata watcher only so not used here.
-	// TODO: add type and unit labels support?
 	remoteStore := remote.NewStorage(slogger, reg, func() (int64, error) {
 		return 0, nil
-	}, dataDir, 1*time.Minute, &readyScrapeManager{}, false, false, false)
+	}, dataDir, 1*time.Minute, &readyScrapeManager{}, enableTypeAndUnitLabels, agentOpts.EnableMetadataWALRecords, false)
 
 	// Open the agent WAL before applying remote storage config so that the initial
 	// WAL segment exists when QueueManager starts its WAL watcher.
