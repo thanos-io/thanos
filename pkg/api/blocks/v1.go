@@ -132,19 +132,22 @@ func (bapi *BlocksAPI) markBlock(r *http.Request) (any, []error, *api.ApiError, 
 	return nil, nil, nil, func() {}
 }
 
+// blocks returns a copy of the blocks info, because the response is marshaled
+// after the lock is released, while SetGlobal and SetLoaded can still update
+// the original.
 func (bapi *BlocksAPI) blocks(r *http.Request) (any, []error, *api.ApiError, func()) {
 	viewParam := r.URL.Query().Get("view")
 	if viewParam == "loaded" {
 		bapi.loadedLock.Lock()
 		defer bapi.loadedLock.Unlock()
 
-		return bapi.loadedBlocksInfo, nil, nil, func() {}
+		return *bapi.loadedBlocksInfo, nil, nil, func() {}
 	}
 
 	bapi.globalLock.Lock()
 	defer bapi.globalLock.Unlock()
 
-	return bapi.globalBlocksInfo, nil, nil, func() {}
+	return *bapi.globalBlocksInfo, nil, nil, func() {}
 }
 
 func (b *BlocksInfo) set(blocks []metadata.Meta, err error) {
