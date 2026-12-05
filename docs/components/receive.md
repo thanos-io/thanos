@@ -372,7 +372,7 @@ Please see the metric `thanos_receive_forward_delay_seconds` to see if you need 
 
 The following formula is used for calculating quorum:
 
-```go mdox-exec="sed -n '1348,1358p' pkg/receive/handler.go"
+```go mdox-exec="sed -n '1392,1402p' pkg/receive/handler.go"
 // writeQuorum returns minimum number of replicas that has to confirm write success before claiming replication success.
 func (h *Handler) writeQuorum() int {
 	// NOTE(GiedriusS): this is here because otherwise RF=2 doesn't make sense as all writes
@@ -465,7 +465,7 @@ Flags:
                                  exceeded. 0 means no limit.
       --store.limits.request-samples=0
                                  The maximum samples allowed for a single
-                                 Series request, The Series call fails if
+                                 Series request. The Series call fails if
                                  this limit is exceeded. 0 means no limit.
                                  NOTE: For efficiency the limit is internally
                                  implemented as 'chunks limit' considering each
@@ -665,6 +665,16 @@ Flags:
                                  histograms. This flag is a no-op now and will
                                  be removed in the future. Native histogram
                                  ingestion is always enabled.
+      --tsdb.float-chunk-encoding=xor
+                                 Chunk encoding to use for float samples
+                                 in local TSDB. Supported values are:
+                                 "xor" (default) and "xor2". Warning: make sure
+                                 all Queriers (and any other StoreAPI clients)
+                                 are already running a Thanos version with XOR2
+                                 support before changing this flag or uploading
+                                 XOR2 blocks; older Queriers cannot decode XOR2
+                                 chunks, and older Thanos or Prometheus versions
+                                 cannot read XOR2 blocks.
       --hash-func=               Specify which hash function to use when
                                  calculating the hashes of produced files.
                                  If no function has been specified, it does not
