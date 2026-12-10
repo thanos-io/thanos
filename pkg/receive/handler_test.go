@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -2129,6 +2130,54 @@ func TestHandlerEarlyStop(t *testing.T) {
 	err := h.Run()
 	testutil.NotOk(t, err)
 	testutil.Equals(t, "http: Server closed", err.Error())
+}
+
+func TestHandlerShutdownWaitsForInFlightRequests(t *testing.T) {
+	t.Parallel()
+
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	testutil.Ok(t, err)
+	addr := listener.Addr().String()
+	testutil.Ok(t, listener.Close())
+
+	h := NewHandler(nil, &Options{ListenAddress: addr})
+	inFlight := make(chan struct{})
+	h.router.Get("/slow", func(w http.ResponseWriter, _ *http.Request) {
+		close(inFlight)
+		time.Sleep(500 * time.Millisecond)
+		w.WriteHeader(http.StatusOK)
+	})
+
+	runErr := make(chan error, 1)
+	go func() { runErr <- h.Run() }()
+	testutil.Ok(t, runutil.Retry(10*time.Millisecond, t.Context().Done(), func() error {
+		conn, err := net.Dial("tcp", addr)
+		if err != nil {
+			return err
+		}
+		return conn.Close()
+	}))
+
+	respErr := make(chan error, 1)
+	go func() {
+		resp, err := http.Get("http://" + addr + "/slow")
+		if err != nil {
+			respErr <- err
+			return
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			respErr <- errors.Errorf("unexpected status %d", resp.StatusCode)
+			return
+		}
+		respErr <- nil
+	}()
+
+	<-inFlight
+	h.Shutdown(5 * time.Second)
+
+	testutil.Ok(t, <-respErr)
+	testutil.Equals(t, http.ErrServerClosed, <-runErr)
 }
 
 type hashringSeenTenants struct {
