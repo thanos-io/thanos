@@ -484,6 +484,18 @@ func (h *Handler) Close() {
 	runutil.CloseWithLogOnErr(h.logger, h.httpSrv, "receive HTTP server")
 }
 
+// Shutdown stops accepting new connections, waits up to gracePeriod for in-flight
+// requests and then stops the Handler. Peers stay open until the requests that
+// forward to them are done.
+func (h *Handler) Shutdown(gracePeriod time.Duration) {
+	ctx, cancel := context.WithTimeout(context.Background(), gracePeriod)
+	defer cancel()
+	if err := h.httpSrv.Shutdown(ctx); err != nil {
+		level.Warn(h.logger).Log("msg", "receive HTTP server did not shut down gracefully", "err", err)
+	}
+	h.Close()
+}
+
 // Run serves the HTTP endpoints.
 func (h *Handler) Run() error {
 	level.Info(h.logger).Log("msg", "Start listening for connections", "address", h.options.ListenAddress)
