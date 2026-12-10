@@ -1422,6 +1422,47 @@ func TestRecursiveLister_MetaJsonOrderIsIrrelevant(t *testing.T) {
 	}
 }
 
+type iterErrorBucket struct {
+	objstore.Bucket
+	blocks int
+	err    error
+}
+
+func (b *iterErrorBucket) Iter(_ context.Context, _ string, f func(string) error, _ ...objstore.IterOption) error {
+	for i := 0; i < b.blocks; i++ {
+		if err := f(ULID(i + 1).String()); err != nil {
+			return err
+		}
+	}
+	return b.err
+}
+
+func (b *iterErrorBucket) Exists(context.Context, string) (bool, error) {
+	return true, nil
+}
+
+func TestConcurrentLister_IterErrorDoesNotLeakSenders(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	bkt := &iterErrorBucket{
+		Bucket: objstore.NewInMemBucket(),
+		blocks: 16,
+		err:    errors.New("iter failed"),
+	}
+	lister := NewConcurrentLister(log.NewNopLogger(), objstore.WithNoopInstr(bkt))
+
+	// Leave the channel unconsumed so that workers block on the send. The
+	// lister must stop them before returning, otherwise closing the channel
+	// below panics with "send on closed channel".
+	activeBlocks := make(chan ActiveBlockFetchData, 1)
+	_, err := lister.GetActiveAndPartialBlockIDs(ctx, activeBlocks)
+	testutil.NotOk(t, err)
+
+	close(activeBlocks)
+	time.Sleep(100 * time.Millisecond)
+}
+
 func TestIgnoreConvertedBlocksMetaFilter(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
 	defer cancel()
