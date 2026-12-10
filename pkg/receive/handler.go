@@ -60,6 +60,7 @@ import (
 	extpromhttp "github.com/thanos-io/thanos/pkg/extprom/http"
 	"github.com/thanos-io/thanos/pkg/pool"
 	"github.com/thanos-io/thanos/pkg/runutil"
+	httpserver "github.com/thanos-io/thanos/pkg/server/http"
 	"github.com/thanos-io/thanos/pkg/server/http/middleware"
 	"github.com/thanos-io/thanos/pkg/store/labelpb"
 	"github.com/thanos-io/thanos/pkg/store/storepb"
@@ -482,6 +483,13 @@ func (h *Handler) getStats(r *http.Request, statsByLabelName string) ([]api.Tena
 func (h *Handler) Close() {
 	_ = h.peers.Close()
 	runutil.CloseWithLogOnErr(h.logger, h.httpSrv, "receive HTTP server")
+}
+
+// Shutdown waits up to gracePeriod for in-flight requests and then stops the Handler.
+// Peers stay open until the requests that forward to them are done.
+func (h *Handler) Shutdown(gracePeriod time.Duration, err error) {
+	httpserver.Shutdown(h.logger, h.httpSrv, gracePeriod, err)
+	h.Close()
 }
 
 // Run serves the HTTP endpoints.
