@@ -5,6 +5,7 @@ run:
   issues-exit-code: 1
 linters:
   enable:
+    - forbidigo
     - goconst
     - godot
     - misspell
@@ -16,6 +17,12 @@ linters:
         - (github.com/go-kit/log.Logger).Log
         - fmt.Fprintln
         - fmt.Fprint
+    forbidigo:
+      analyze-types: true
+      forbid:
+        - pattern: ^http\.Server\.Shutdown$
+          pkg: ^net/http$
+          msg: use Shutdown from github.com/thanos-io/thanos/pkg/server/http instead
     goconst:
       min-occurrences: 5
       ignore-tests: true
@@ -35,6 +42,9 @@ linters:
       - linters:
           - promlinter
         path: _test\.go
+      - linters:
+          - forbidigo
+        path: (_test\.go|^pkg/server/http/http\.go)$
       - linters:
           - unused
         text: SourceStoreAPI.implementsStoreAPI

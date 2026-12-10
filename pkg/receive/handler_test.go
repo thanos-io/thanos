@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -2120,6 +2121,49 @@ func TestHandlerEarlyStop(t *testing.T) {
 	err := h.Run()
 	testutil.NotOk(t, err)
 	testutil.Equals(t, "http: Server closed", err.Error())
+}
+
+// synctest.Test controls fake time so t.Parallel() is not used.
+func TestHandlerShutdownWaitsForInFlightRequests(t *testing.T) {
+	const (
+		gracePeriod = 5 * time.Second
+		requestTime = 10 * time.Second
+	)
+
+	synctest.Test(t, func(t *testing.T) {
+		h := NewHandler(nil, &Options{})
+		handlerDone := make(chan struct{})
+		h.router.Get("/slow", func(w http.ResponseWriter, _ *http.Request) {
+			defer close(handlerDone)
+			time.Sleep(requestTime)
+			w.WriteHeader(http.StatusOK)
+		})
+
+		listener := bufconn.Listen(1024)
+		serveErr := make(chan error, 1)
+		go func() { serveErr <- h.httpSrv.Serve(listener) }()
+
+		client := &http.Client{Transport: &http.Transport{
+			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) { return listener.DialContext(ctx) },
+		}}
+		respErr := make(chan error, 1)
+		go func() {
+			resp, err := client.Get("http://receive/slow")
+			if err == nil {
+				_ = resp.Body.Close()
+			}
+			respErr <- err
+		}()
+		synctest.Wait()
+
+		start := time.Now()
+		h.Shutdown(gracePeriod, nil)
+
+		testutil.Equals(t, gracePeriod, time.Since(start))
+		testutil.Equals(t, http.ErrServerClosed, <-serveErr)
+		testutil.NotOk(t, <-respErr)
+		<-handlerDone
+	})
 }
 
 type hashringSeenTenants struct {

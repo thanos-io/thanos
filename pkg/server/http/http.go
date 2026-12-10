@@ -7,6 +7,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/pprof"
+	"time"
 
 	"github.com/felixge/fgprof"
 	"github.com/go-kit/log"
@@ -86,26 +87,32 @@ func (s *Server) ListenAndServe() error {
 // Shutdown gracefully shuts down the server by waiting,
 // for specified amount of time (by gracePeriod) for connections to return to idle and then shut down.
 func (s *Server) Shutdown(err error) {
-	level.Info(s.logger).Log("msg", "internal server is shutting down", "err", err)
+	Shutdown(s.logger, s.srv, s.opts.gracePeriod, err)
+}
+
+// Shutdown gracefully shuts down srv by waiting up to gracePeriod for connections to return to idle.
+// A zero gracePeriod closes srv immediately. err is the reason for the shutdown.
+func Shutdown(logger log.Logger, srv *http.Server, gracePeriod time.Duration, err error) {
+	level.Info(logger).Log("msg", "internal server is shutting down", "err", err)
 	if err == http.ErrServerClosed {
-		level.Warn(s.logger).Log("msg", "internal server closed unexpectedly")
+		level.Warn(logger).Log("msg", "internal server closed unexpectedly")
 		return
 	}
 
-	if s.opts.gracePeriod == 0 {
-		s.srv.Close()
-		level.Info(s.logger).Log("msg", "internal server is shutdown", "err", err)
+	if gracePeriod == 0 {
+		srv.Close()
+		level.Info(logger).Log("msg", "internal server is shutdown", "err", err)
 		return
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), s.opts.gracePeriod)
+	ctx, cancel := context.WithTimeout(context.Background(), gracePeriod)
 	defer cancel()
 
-	if err := s.srv.Shutdown(ctx); err != nil {
-		level.Error(s.logger).Log("msg", "internal server shut down failed", "err", err)
+	if err := srv.Shutdown(ctx); err != nil {
+		level.Error(logger).Log("msg", "internal server shut down failed", "err", err)
 		return
 	}
-	level.Info(s.logger).Log("msg", "internal server is shutdown gracefully", "err", err)
+	level.Info(logger).Log("msg", "internal server is shutdown gracefully", "err", err)
 }
 
 // Handle registers the handler for the given pattern.

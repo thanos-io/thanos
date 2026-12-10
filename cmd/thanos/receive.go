@@ -504,7 +504,7 @@ func runReceive(
 				return errors.Wrap(webHandler.Run(), "error starting web server")
 			},
 			func(err error) {
-				webHandler.Close()
+				webHandler.Shutdown(time.Duration(*conf.httpGracePeriod), err)
 			},
 		)
 	}
