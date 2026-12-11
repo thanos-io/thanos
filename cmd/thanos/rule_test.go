@@ -73,6 +73,14 @@ func Test_validateTemplate(t *testing.T) {
 			template:  `another template includes {{.Expr}}`,
 			expectErr: false,
 		},
+		{
+			template:  `/monitoring/metrics-explorer;endTime={{.FiredAt.UTC.Format "2006-01-02T15:04:05Z07:00"}};startTime={{(addDuration .FiredAt "-1h").UTC.Format "2006-01-02T15:04:05Z07:00"}}?project=p&pageState={{printf "{\"xyChart\":{\"dataSets\":[{\"prometheusQuery\":%s}]}}" (toJson .RawExpr) | urlquery}}`,
+			expectErr: false,
+		},
+		{
+			template:  `{{addDuration .FiredAt "not-a-duration"}}`,
+			expectErr: true,
+		},
 	}
 	for _, td := range tData {
 		err := validateTemplate(td.template)
@@ -81,9 +89,11 @@ func Test_validateTemplate(t *testing.T) {
 }
 
 func Test_tableLinkForExpression(t *testing.T) {
+	firedAt := time.Date(2026, 12, 11, 8, 0, 0, 0, time.UTC)
 	tData := []struct {
 		template  string
 		expr      string
+		firedAt   time.Time
 		expectStr string
 		expectErr bool
 	}{
@@ -110,9 +120,16 @@ func Test_tableLinkForExpression(t *testing.T) {
 			expectStr: `another template includes test_expr`,
 			expectErr: false,
 		},
+		{
+			template:  `/monitoring/metrics-explorer;endTime={{.FiredAt.UTC.Format "2006-01-02T15:04:05Z07:00"}};startTime={{(addDuration .FiredAt "-1h").UTC.Format "2006-01-02T15:04:05Z07:00"}}?project=my-project&pageState={{printf "{\"xyChart\":{\"dataSets\":[{\"prometheusQuery\":%s}]}}" (toJson .RawExpr) | urlquery}}`,
+			expr:      `up{job="foo bar"} > 0`,
+			firedAt:   firedAt,
+			expectStr: `/monitoring/metrics-explorer;endTime=2026-12-11T08:00:00Z;startTime=2026-12-11T07:00:00Z?project=my-project&pageState=%7B%22xyChart%22%3A%7B%22dataSets%22%3A%5B%7B%22prometheusQuery%22%3A%22up%7Bjob%3D%5C%22foo+bar%5C%22%7D+%5Cu003e+0%22%7D%5D%7D%7D`,
+			expectErr: false,
+		},
 	}
 	for _, td := range tData {
-		resStr, err := tableLinkForExpression(td.template, td.expr)
+		resStr, err := tableLinkForExpression(td.template, td.expr, td.firedAt)
 		testutil.Equals(t, err != nil, td.expectErr)
 		testutil.Equals(t, resStr, td.expectStr)
 	}
