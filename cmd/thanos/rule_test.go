@@ -19,6 +19,7 @@ import (
 	"github.com/golang/snappy"
 	"github.com/prometheus/client_golang/exp/api/remote"
 	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/promauto"
 	"github.com/prometheus/common/model"
 	"github.com/prometheus/prometheus/model/labels"
 	prommetadata "github.com/prometheus/prometheus/model/metadata"
@@ -49,7 +50,7 @@ func TestRuleQueryTimeout(t *testing.T) {
 	testutil.Ok(t, err)
 	query := queryFuncCreator(
 		logger, []*clientconfig.HTTPClient{queryClient}, []*promclient.Client{promclient.NewClient(queryClient, logger, "test")},
-		nil, prometheus.NewCounter(prometheus.CounterOpts{Name: "duplicate_endpoints"}),
+		nil, promauto.NewCounter(prometheus.CounterOpts{Name: "duplicate_endpoints"}),
 		nil, http.MethodGet, false, extpromql.NewParser(false, false), 50*time.Millisecond,
 	)(storepb.PartialResponseStrategy_ABORT)
 

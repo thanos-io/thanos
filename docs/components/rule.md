@@ -501,9 +501,9 @@ Flags:
       --eval-interval=1m         The default evaluation interval to use.
       --rule-query-offset=0s     The default rule group query_offset duration to
                                  use.
-      --query.timeout=1m         Maximum time allowed for a rule evaluation query
-                                 across all query endpoints. Set to 0 to disable
-                                 the timeout.
+      --query.timeout=1m         Maximum time allowed for a rule evaluation
+                                 query across all query endpoints. Set to 0 to
+                                 disable the timeout.
       --for-outage-tolerance=1h  Max time to tolerate prometheus outage for
                                  restoring "for" state of alert.
       --for-grace-period=10m     Minimum duration between alert and restored
