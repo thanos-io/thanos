@@ -58,7 +58,17 @@ func (rapi *RuleAPI) Register(r *route.Router, tracer opentracing.Tracer, logger
 	instr := api.GetInstr(tracer, logger, ins, logMiddleware, rapi.disableCORS)
 
 	r.Get("/alerts", instr("alerts", func(r *http.Request) (any, []error, *api.ApiError, func()) {
-		return struct{ Alerts []*rulespb.AlertInstance }{Alerts: rapi.alerts.Active()}, nil, nil, func() {}
+		active := rapi.alerts.Active()
+		if active == nil {
+			// Match the Prometheus API: an empty alert list must be encoded as
+			// an empty array rather than null.
+			active = []*rulespb.AlertInstance{}
+		}
+		// The response must use the same key as Prometheus ("alerts", not
+		// "Alerts") so that clients can talk to ruler and Prometheus alike.
+		return struct {
+			Alerts []*rulespb.AlertInstance `json:"alerts"`
+		}{Alerts: active}, nil, nil, func() {}
 	}))
 	r.Get("/rules", instr("rules", qapi.NewRulesHandler(rapi.ruleGroups, false)))
 }
