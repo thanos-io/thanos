@@ -788,6 +788,11 @@ func TestRoundTripSeriesCacheMiddleware(t *testing.T) {
 		Dedup:    true,
 	}
 
+	seriesByReplica := *testRequest
+	seriesByReplica.ReplicaLabels = []string{"replica"}
+	seriesByCluster := *testRequest
+	seriesByCluster.ReplicaLabels = []string{"cluster"}
+
 	// Same query params as testRequest, but with storeMatchers
 	testRequestWithStoreMatchers := &ThanosSeriesRequest{
 		Path:          "/api/v1/series",
@@ -834,6 +839,10 @@ func TestRoundTripSeriesCacheMiddleware(t *testing.T) {
 		{name: "same request as the first one but with dedup disabled, should not use cache", req: testRequestWithoutDedup, expected: 2},
 		{name: "different series request, not use cache", req: testRequest2, expected: 3},
 		{name: "storeMatchers requests won't go to cache", req: testRequestWithStoreMatchers, expected: 4},
+		{name: "replica label override uses a separate entry", req: &seriesByReplica, expected: 5},
+		{name: "repeated replica label override uses cache", req: &seriesByReplica, expected: 5},
+		{name: "different replica label override uses a separate entry", req: &seriesByCluster, expected: 6},
+		{name: "default replica labels still use their own entry", req: testRequest, expected: 6},
 	} {
 
 		if !t.Run(tc.name, func(t *testing.T) {
