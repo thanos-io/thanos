@@ -466,7 +466,11 @@ Flags:
                                  contains alert relabelling configuration.
       --alert.query-template="/graph?g0.expr={{.Expr}}&g0.tab=1"
                                  Template to use in alerts source field.
-                                 Need only include {{.Expr}} parameter
+                                 Available fields: {{.Expr}} (URL-escaped
+                                 expression), {{.RawExpr}} (unescaped
+                                 expression), {{.FiredAt}} (alert firing time).
+                                 Template functions include urlquery, toJson,
+                                 and addDuration.
       --store.limits.request-series=0
                                  The maximum series allowed for a single Series
                                  request. The Series call fails if this limit is
