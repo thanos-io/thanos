@@ -103,6 +103,7 @@ type ruleConfig struct {
 	resendDelay        time.Duration
 	evalInterval       time.Duration
 	queryOffset        time.Duration
+	queryTimeout       time.Duration
 	outageTolerance    time.Duration
 	forGracePeriod     time.Duration
 	ruleFiles          []string
@@ -165,6 +166,8 @@ func registerRule(app *extkingpin.App) {
 		Default("1m").DurationVar(&conf.evalInterval)
 	cmd.Flag("rule-query-offset", "The default rule group query_offset duration to use.").
 		Default("0s").DurationVar(&conf.queryOffset)
+	cmd.Flag("query.timeout", "Maximum time allowed for a rule evaluation query across all query endpoints. Set to 0 to disable the timeout.").
+		Default("1m").DurationVar(&conf.queryTimeout)
 	cmd.Flag("for-outage-tolerance", "Max time to tolerate prometheus outage for restoring \"for\" state of alert.").
 		Default("1h").DurationVar(&conf.outageTolerance)
 	cmd.Flag("for-grace-period", "Minimum duration between alert and restored \"for\" state. This is maintained only for alerts with configured \"for\" time greater than grace period.").
@@ -196,6 +199,9 @@ func registerRule(app *extkingpin.App) {
 
 	var err error
 	cmd.Setup(func(g *run.Group, logger log.Logger, reg *prometheus.Registry, tracer opentracing.Tracer, reload <-chan struct{}, _ bool) error {
+		if conf.queryTimeout < 0 {
+			return errors.New("--query.timeout must not be negative")
+		}
 		conf.lset, err = parseFlagLabels(*labelStrs)
 		if err != nil {
 			return errors.Wrap(err, "parse labels")
@@ -676,7 +682,7 @@ func runRule(
 			reg,
 			conf.dataDir,
 			managerOpts,
-			queryFuncCreator(logger, queryClients, promClients, grpcEndpointSet, metrics.duplicatedQuery, metrics.ruleEvalWarnings, conf.query.httpMethod, conf.query.doNotAddThanosParams, promQLParser),
+			queryFuncCreator(logger, queryClients, promClients, grpcEndpointSet, metrics.duplicatedQuery, metrics.ruleEvalWarnings, conf.query.httpMethod, conf.query.doNotAddThanosParams, promQLParser, conf.queryTimeout),
 			conf.lset,
 			// In our case the querying URL is the external URL because in Prometheus
 			// --web.external-url points to it i.e. it points at something where the user
@@ -980,6 +986,7 @@ func queryFuncCreator(
 	httpMethod string,
 	doNotAddThanosParams bool,
 	promQLParser parser.Parser,
+	queryTimeout time.Duration,
 ) func(partialResponseStrategy storepb.PartialResponseStrategy) rules.QueryFunc {
 
 	// queryFunc returns query function that hits the HTTP query API of query peers in randomized order until we get a result
@@ -998,6 +1005,11 @@ func queryFuncCreator(
 		}
 
 		return func(ctx context.Context, qs string, t time.Time) (promql.Vector, error) {
+			if queryTimeout > 0 {
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithTimeout(ctx, queryTimeout)
+				defer cancel()
+			}
 			for _, i := range rand.Perm(len(queriers)) {
 				promClient := promClients[i]
 				endpoints := thanosrules.RemoveDuplicateQueryEndpoints(logger, duplicatedQuery, queriers[i].Endpoints())
@@ -1062,6 +1074,9 @@ func queryFuncCreator(
 
 					return v, nil
 				}
+			}
+			if err := ctx.Err(); err != nil {
+				return nil, err
 			}
 			return nil, errors.Errorf("no query API server reachable")
 		}

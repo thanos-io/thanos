@@ -4,11 +4,13 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -25,8 +27,36 @@ import (
 	"github.com/prometheus/prometheus/tsdb/agent"
 	"github.com/prometheus/prometheus/util/annotations"
 
+	"github.com/thanos-io/thanos/pkg/clientconfig"
+	"github.com/thanos-io/thanos/pkg/discovery/dns"
 	"github.com/thanos-io/thanos/pkg/extpromql"
+	"github.com/thanos-io/thanos/pkg/promclient"
+	"github.com/thanos-io/thanos/pkg/store/storepb"
 )
+
+func TestRuleQueryTimeout(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		<-r.Context().Done()
+	}))
+	defer server.Close()
+
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	logger := log.NewNopLogger()
+	provider := dns.NewProvider(logger, prometheus.NewRegistry(), dns.GolangResolverType)
+	testutil.Ok(t, provider.Resolve(ctx, []string{strings.TrimPrefix(server.URL, "http://")}, true))
+	queryClient, err := clientconfig.NewClient(logger, clientconfig.HTTPEndpointsConfig{Scheme: "http"}, server.Client(), provider)
+	testutil.Ok(t, err)
+	query := queryFuncCreator(
+		logger, []*clientconfig.HTTPClient{queryClient}, []*promclient.Client{promclient.NewClient(queryClient, logger, "test")},
+		nil, prometheus.NewCounter(prometheus.CounterOpts{Name: "duplicate_endpoints"}),
+		nil, http.MethodGet, false, extpromql.NewParser(false, false), 50*time.Millisecond,
+	)(storepb.PartialResponseStrategy_ABORT)
+
+	_, err = query(ctx, "up", time.Now())
+	testutil.Equals(t, context.DeadlineExceeded, err)
+	testutil.Ok(t, ctx.Err())
+}
 
 func Test_parseFlagLabels(t *testing.T) {
 	var tData = []struct {
