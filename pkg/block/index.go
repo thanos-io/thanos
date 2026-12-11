@@ -596,7 +596,7 @@ func rewrite(
 	if err != nil {
 		return errors.Wrap(err, "postings")
 	}
-	all = indexr.SortedPostings(all)
+	all = indexr.SortedPostings(ctx, all)
 
 	// We fully rebuild the postings list index from merged series.
 	var (
