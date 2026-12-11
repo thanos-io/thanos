@@ -1,0 +1,167 @@
+// Copyright (c) The Thanos Authors.
+// Licensed under the Apache License 2.0.
+
+package stackdriver
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strconv"
+	"strings"
+	"time"
+
+	pb "cloud.google.com/go/trace/apiv1/tracepb"
+	"github.com/go-kit/log"
+	"github.com/go-kit/log/level"
+	"github.com/opentracing/basictracer-go"
+	"github.com/opentracing/opentracing-go"
+	"github.com/opentracing/opentracing-go/ext"
+	"google.golang.org/api/support/bundler"
+	"google.golang.org/protobuf/types/known/timestamppb"
+)
+
+var _ basictracer.SpanRecorder = (*traceRecorder)(nil)
+
+type tracePatcher interface {
+	PatchTraces(context.Context, *pb.PatchTracesRequest) error
+	Close() error
+}
+
+type traceRecorder struct {
+	ctx     context.Context
+	project string
+	logger  log.Logger
+	client  tracePatcher
+	bundler *bundler.Bundler
+}
+
+func newTraceRecorder(ctx context.Context, projectID string, client tracePatcher, logger log.Logger) (*traceRecorder, error) {
+	if projectID == "" {
+		return nil, errors.New("project ID must not be empty")
+	}
+
+	rec := &traceRecorder{
+		ctx:     ctx,
+		project: projectID,
+		logger:  logger,
+		client:  client,
+	}
+
+	b := bundler.NewBundler((*pb.Trace)(nil), func(bundle any) {
+		traces := bundle.([]*pb.Trace)
+		if err := rec.upload(traces); err != nil {
+			level.Error(rec.logger).Log("msg", "failed to upload traces to Cloud Trace", "count", len(traces), "err", err)
+		}
+	})
+	b.DelayThreshold = 2 * time.Second
+	b.BundleCountThreshold = 100
+	// Each trace + span counts as 2 units.
+	b.BundleByteThreshold = 1000
+	b.BundleByteLimit = 1000
+	b.BufferedByteLimit = 10000
+	rec.bundler = b
+
+	return rec, nil
+}
+
+func (r *traceRecorder) RecordSpan(sp basictracer.RawSpan) {
+	if !sp.Context.Sampled {
+		return
+	}
+
+	lbls := convertTags(sp.Tags)
+	transposeLabels(lbls)
+	addLogs(lbls, sp.Logs)
+
+	t := &pb.Trace{
+		ProjectId: r.project,
+		TraceId:   fmt.Sprintf("%016x%016x", sp.Context.TraceID, sp.Context.TraceID),
+		Spans: []*pb.TraceSpan{
+			{
+				SpanId:       sp.Context.SpanID,
+				Kind:         convertSpanKind(sp.Tags),
+				Name:         sp.Operation,
+				StartTime:    timestamppb.New(sp.Start),
+				EndTime:      timestamppb.New(sp.Start.Add(sp.Duration)),
+				ParentSpanId: sp.ParentSpanID,
+				Labels:       lbls,
+			},
+		},
+	}
+
+	if err := r.bundler.Add(t, 2); errors.Is(err, bundler.ErrOverflow) {
+		level.Info(r.logger).Log("msg", "trace upload bundle too full, uploading immediately")
+		if err := r.upload([]*pb.Trace{t}); err != nil {
+			level.Error(r.logger).Log("msg", "error uploading trace", "err", err)
+		}
+	} else if err != nil {
+		level.Error(r.logger).Log("msg", "error adding trace to bundle", "err", err)
+	}
+}
+
+func (r *traceRecorder) Close() error {
+	r.bundler.Flush()
+	return r.client.Close()
+}
+
+func (r *traceRecorder) upload(traces []*pb.Trace) error {
+	return r.client.PatchTraces(r.ctx, &pb.PatchTracesRequest{
+		ProjectId: r.project,
+		Traces:    &pb.Traces{Traces: traces},
+	})
+}
+
+func convertTags(tags opentracing.Tags) map[string]string {
+	lbls := make(map[string]string, len(tags))
+	for k, v := range tags {
+		switch v := v.(type) {
+		case int:
+			lbls[k] = strconv.Itoa(v)
+		case string:
+			lbls[k] = v
+		}
+	}
+	return lbls
+}
+
+func convertSpanKind(tags opentracing.Tags) pb.TraceSpan_SpanKind {
+	switch tags[string(ext.SpanKind)] {
+	case ext.SpanKindRPCServerEnum:
+		return pb.TraceSpan_RPC_SERVER
+	case ext.SpanKindRPCClientEnum:
+		return pb.TraceSpan_RPC_CLIENT
+	default:
+		return pb.TraceSpan_SPAN_KIND_UNSPECIFIED
+	}
+}
+
+var stackdriverLabelMap = map[string]string{
+	string(ext.PeerHostname):   "trace.cloud.google.com/http/host",
+	string(ext.HTTPMethod):     "trace.cloud.google.com/http/method",
+	string(ext.HTTPStatusCode): "trace.cloud.google.com/http/status_code",
+	string(ext.HTTPUrl):        "trace.cloud.google.com/http/url",
+}
+
+func transposeLabels(lbls map[string]string) {
+	for k, dst := range stackdriverLabelMap {
+		if v, ok := lbls[k]; ok {
+			lbls[dst] = v
+			delete(lbls, k)
+		}
+	}
+}
+
+func addLogs(target map[string]string, logs []opentracing.LogRecord) {
+	for i, l := range logs {
+		var buf strings.Builder
+		buf.WriteString(l.Timestamp.String())
+		for _, f := range l.Fields {
+			buf.WriteString(f.Key())
+			buf.WriteByte('=')
+			fmt.Fprint(&buf, f.Value())
+			buf.WriteByte(' ')
+		}
+		target[fmt.Sprintf("event_%d", i)] = buf.String()
+	}
+}

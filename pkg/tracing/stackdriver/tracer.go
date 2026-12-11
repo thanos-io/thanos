@@ -13,8 +13,6 @@ import (
 	pb "cloud.google.com/go/trace/apiv1/tracepb"
 	"github.com/go-kit/log"
 	"github.com/go-kit/log/level"
-	"github.com/googleapis/gax-go"
-	gcloudtracer "github.com/lovoo/gcloud-opentracing"
 	"github.com/opentracing/basictracer-go"
 	"github.com/opentracing/opentracing-go"
 	"github.com/prometheus/common/version"
@@ -79,25 +77,11 @@ func (r *forceRecorder) RecordSpan(sp basictracer.RawSpan) {
 	r.wrapped.RecordSpan(sp)
 }
 
-type gcloudRecorderLogger struct {
-	logger log.Logger
-}
-
-func (l *gcloudRecorderLogger) Infof(format string, args ...any) {
-	level.Info(l.logger).Log("msg", fmt.Sprintf(format, args...))
-}
-
-func (l *gcloudRecorderLogger) Errorf(format string, args ...any) {
-	level.Error(l.logger).Log("msg", fmt.Sprintf(format, args...))
-}
-
-// TODO(bwplotka): gcloudtracer is archived. Find replacement. For now wrap traceClient for compatibility.
 type compTraceWrapper struct {
 	cl *trace.Client
 }
 
-func (w *compTraceWrapper) PatchTraces(ctx context.Context, r *pb.PatchTracesRequest, _ ...gax.CallOption) error {
-	// Opts are never used in `gcloudtracer.NewRecorder`.
+func (w *compTraceWrapper) PatchTraces(ctx context.Context, r *pb.PatchTracesRequest) error {
 	return w.cl.PatchTraces(ctx, r)
 }
 
@@ -111,13 +95,9 @@ func newGCloudTracer(ctx context.Context, logger log.Logger, gcloudTraceProjectI
 		return nil, nil, err
 	}
 
-	// TODO(bwplotka): gcloudtracer is archived. Find replacement. For now wrap traceClient for compatibility.
-	r, err := gcloudtracer.NewRecorder(
-		ctx,
-		gcloudTraceProjectID,
-		&compTraceWrapper{cl: traceClient},
-		gcloudtracer.WithLogger(&gcloudRecorderLogger{logger: logger}))
+	r, err := newTraceRecorder(ctx, gcloudTraceProjectID, &compTraceWrapper{cl: traceClient}, logger)
 	if err != nil {
+		_ = traceClient.Close()
 		return nil, nil, err
 	}
 
