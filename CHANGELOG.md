@@ -46,7 +46,7 @@ We use *breaking :warning:* to mark changes that are not backward compatible (re
 
 ### Changed
 
-- [#PRNUM](https://github.com/thanos-io/thanos/pull/PRNUM): Build with Go 1.27.5 and bump `golang.org/x/net` to v0.64.0 to fix Go standard library and x/net vulnerabilities, including GO-2026-6859, GO-2026-7037, GO-2026-7038, GO-2026-7039, GO-2026-7049, GO-2026-7051 and GO-2026-7052. Update the busybox base image SHAs, which are no longer available on quay.io.
+- [#9208](https://github.com/thanos-io/thanos/pull/9208): Build with Go 1.27.5 and bump `golang.org/x/net` to v0.64.0 to fix Go standard library and x/net vulnerabilities, including GO-2026-6859, GO-2026-7037, GO-2026-7038, GO-2026-7039, GO-2026-7049, GO-2026-7051 and GO-2026-7052. Update the busybox base image SHAs, which are no longer available on quay.io.
 - [#9156](https://github.com/thanos-io/thanos/pull/9156): Store: Reduce index-header memory by keeping the shortest separating prefix of each sampled postings offset value instead of a copy of the full value.
 - [#6099](https://github.com/thanos-io/thanos/issues/6099): Tracing: drop the noisiest INTERNAL spans (`proxy.series`, `proxy.label_names`, `proxy.label_values`, `bucket_store_block_series`, `send_rules_response`, `send_rule_group_response`) so distributed traces stay usable; gRPC CLIENT/SERVER spans remain.
 - [#8907](https://github.com/thanos-io/thanos/pull/8907): UI: Migrate the React app (`pkg/ui/react-app`) from npm to pnpm; contributors now need pnpm 11+ instead of npm to build the Web UI.
