@@ -723,7 +723,7 @@ func (c *Client) LowestTimestamp(ctx context.Context, base *url.URL) (int64, err
 	}
 	mf, ok := families["prometheus_tsdb_lowest_timestamp_seconds"]
 	if !ok {
-		return 0, errors.Wrapf(err, "metric families did not contain 'prometheus_tsdb_lowest_timestamp_seconds'")
+		return 0, errors.Errorf("metric families from %s did not contain 'prometheus_tsdb_lowest_timestamp_seconds'", u.String())
 	}
 	val := 1000 * mf.GetMetric()[0].GetGauge().GetValue()
 
