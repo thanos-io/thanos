@@ -45,6 +45,7 @@ import (
 type sample struct {
 	t int64
 	v float64
+	h *histogram.Histogram
 }
 
 func TestQueryableCreator_MaxResolution(t *testing.T) {
@@ -82,12 +83,12 @@ func TestQuerier_DownsampledData(t *testing.T) {
 
 	testProxy := &testStoreServer{
 		resps: []*storepb.SeriesResponse{
-			storeSeriesResponse(t, labels.FromStrings("__name__", "a", "zzz", "a", "aaa", "bbb"), []sample{{99, 1}, {199, 5}}),                   // Downsampled chunk from Store.
-			storeSeriesResponse(t, labels.FromStrings("__name__", "a", "zzz", "b", "bbbb", "eee"), []sample{{99, 3}, {199, 8}}),                  // Downsampled chunk from Store.
-			storeSeriesResponse(t, labels.FromStrings("__name__", "a", "zzz", "c", "qwe", "wqeqw"), []sample{{99, 5}, {199, 15}}),                // Downsampled chunk from Store.
-			storeSeriesResponse(t, labels.FromStrings("__name__", "a", "zzz", "c", "htgtreytr", "vbnbv"), []sample{{99, 123}, {199, 15}}),        // Downsampled chunk from Store.
-			storeSeriesResponse(t, labels.FromStrings("__name__", "a", "zzz", "d", "asdsad", "qweqwewq"), []sample{{22, 5}, {44, 8}, {199, 15}}), // Raw chunk from Sidecar.
-			storeSeriesResponse(t, labels.FromStrings("__name__", "a", "zzz", "d", "asdsad", "qweqwebb"), []sample{{22, 5}, {44, 8}, {199, 15}}), // Raw chunk from Sidecar.
+			storeSeriesResponse(t, labels.FromStrings("__name__", "a", "zzz", "a", "aaa", "bbb"), []sample{{t: 99, v: 1}, {t: 199, v: 5}}),                         // Downsampled chunk from Store.
+			storeSeriesResponse(t, labels.FromStrings("__name__", "a", "zzz", "b", "bbbb", "eee"), []sample{{t: 99, v: 3}, {t: 199, v: 8}}),                        // Downsampled chunk from Store.
+			storeSeriesResponse(t, labels.FromStrings("__name__", "a", "zzz", "c", "qwe", "wqeqw"), []sample{{t: 99, v: 5}, {t: 199, v: 15}}),                      // Downsampled chunk from Store.
+			storeSeriesResponse(t, labels.FromStrings("__name__", "a", "zzz", "c", "htgtreytr", "vbnbv"), []sample{{t: 99, v: 123}, {t: 199, v: 15}}),              // Downsampled chunk from Store.
+			storeSeriesResponse(t, labels.FromStrings("__name__", "a", "zzz", "d", "asdsad", "qweqwewq"), []sample{{t: 22, v: 5}, {t: 44, v: 8}, {t: 199, v: 15}}), // Raw chunk from Sidecar.
+			storeSeriesResponse(t, labels.FromStrings("__name__", "a", "zzz", "d", "asdsad", "qweqwebb"), []sample{{t: 22, v: 5}, {t: 44, v: 8}, {t: 199, v: 15}}), // Raw chunk from Sidecar.
 		},
 	}
 
@@ -128,7 +129,7 @@ func TestQuerier_DownsampledData(t *testing.T) {
 	qry, err := engine.NewRangeQuery(
 		context.Background(),
 		q,
-		promql.NewPrometheusQueryOpts(false, 0),
+		promql.NewPrometheusQueryOpts(false, 0, nil),
 		"sum(a) by (zzz)",
 		st,
 		ed,
@@ -411,7 +412,7 @@ func TestQuerier_Select_AfterPromQL(t *testing.T) {
 						t.Cleanup(func() {
 							testutil.Ok(t, mq.Close())
 						})
-						q, err := e.NewRangeQuery(context.Background(), mq, promql.NewPrometheusQueryOpts(false, 0), tcase.equivalentQuery, timestamp.Time(tcase.hints.Start), timestamp.Time(tcase.hints.End), resolution)
+						q, err := e.NewRangeQuery(context.Background(), mq, promql.NewPrometheusQueryOpts(false, 0, nil), tcase.equivalentQuery, timestamp.Time(tcase.hints.Start), timestamp.Time(tcase.hints.End), resolution)
 						testutil.Ok(t, err)
 						t.Cleanup(q.Close)
 						res := q.Exec(context.Background())
@@ -458,12 +459,12 @@ func TestQuerier_Select(t *testing.T) {
 			storeEndpoints: []storepb.StoreServer{
 				&testStoreServer{
 					resps: []*storepb.SeriesResponse{
-						storeSeriesResponse(t, labels.FromStrings("a", "a"), []sample{{0, 0}, {2, 1}, {3, 2}}),
+						storeSeriesResponse(t, labels.FromStrings("a", "a"), []sample{{t: 0, v: 0}, {t: 2, v: 1}, {t: 3, v: 2}}),
 						storepb.NewWarnSeriesResponse(errors.New("partial error")),
-						storeSeriesResponse(t, labels.FromStrings("a", "a"), []sample{{5, 5}, {6, 6}, {7, 7}}),
-						storeSeriesResponse(t, labels.FromStrings("a", "a"), []sample{{5, 5}, {6, 66}}),
-						storeSeriesResponse(t, labels.FromStrings("a", "b"), []sample{{2, 2}, {3, 3}, {4, 4}}, []sample{{1, 1}, {2, 2}, {3, 3}}),
-						storeSeriesResponse(t, labels.FromStrings("a", "c"), []sample{{100, 1}, {300, 3}, {400, 4}}),
+						storeSeriesResponse(t, labels.FromStrings("a", "a"), []sample{{t: 5, v: 5}, {t: 6, v: 6}, {t: 7, v: 7}}),
+						storeSeriesResponse(t, labels.FromStrings("a", "a"), []sample{{t: 5, v: 5}, {t: 6, v: 66}}),
+						storeSeriesResponse(t, labels.FromStrings("a", "b"), []sample{{t: 2, v: 2}, {t: 3, v: 3}, {t: 4, v: 4}}, []sample{{t: 1, v: 1}, {t: 2, v: 2}, {t: 3, v: 3}}),
+						storeSeriesResponse(t, labels.FromStrings("a", "c"), []sample{{t: 100, v: 1}, {t: 300, v: 3}, {t: 400, v: 4}}),
 					},
 				},
 			},
@@ -478,21 +479,21 @@ func TestQuerier_Select(t *testing.T) {
 			expected: []series{
 				{
 					lset:    labels.FromStrings("a", "a"),
-					samples: []sample{{2, 1}, {3, 2}, {5, 5}, {6, 66}, {7, 7}},
+					samples: []sample{{t: 2, v: 1}, {t: 3, v: 2}, {t: 5, v: 5}, {t: 6, v: 66}, {t: 7, v: 7}},
 				},
 				{
 					lset:    labels.FromStrings("a", "b"),
-					samples: []sample{{1, 1}, {2, 2}, {3, 3}, {4, 4}},
+					samples: []sample{{t: 1, v: 1}, {t: 2, v: 2}, {t: 3, v: 3}, {t: 4, v: 4}},
 				},
 				{
 					lset:    labels.FromStrings("a", "c"),
-					samples: []sample{{100, 1}, {300, 3}},
+					samples: []sample{{t: 100, v: 1}, {t: 300, v: 3}},
 				},
 			},
 			expectedAfterDedup: []series{{
 				lset: labels.EmptyLabels(),
 				// We don't expect correctness here, it's just random non-replica data.
-				samples: []sample{{1, 1}, {2, 2}, {3, 3}, {5, 5}, {6, 6}, {7, 7}},
+				samples: []sample{{t: 1, v: 1}, {t: 2, v: 2}, {t: 3, v: 3}, {t: 5, v: 5}, {t: 6, v: 6}, {t: 7, v: 7}},
 			}},
 			expectedWarning: "partial error",
 		},
@@ -646,18 +647,18 @@ func TestQuerier_Select(t *testing.T) {
 			storeEndpoints: []storepb.StoreServer{
 				&testStoreServer{
 					resps: []*storepb.SeriesResponse{
-						storeSeriesResponse(t, labels.FromStrings("a", "1", "r", "1", "w", "1"), []sample{{0, 0}, {2, 1}, {3, 2}}),
-						storeSeriesResponse(t, labels.FromStrings("a", "1", "r", "1", "w", "1"), []sample{{5, 5}, {6, 6}, {7, 7}}),
-						storeSeriesResponse(t, labels.FromStrings("a", "1", "r", "1", "x", "1"), []sample{{2, 2}, {3, 3}, {4, 4}}, []sample{{1, 1}, {2, 2}, {3, 3}}),
-						storeSeriesResponse(t, labels.FromStrings("a", "1", "r", "1", "x", "1"), []sample{{100, 1}, {300, 3}, {400, 4}}),
-						storeSeriesResponse(t, labels.FromStrings("a", "1", "r", "2", "w", "1"), []sample{{5, 5}, {7, 7}}),
+						storeSeriesResponse(t, labels.FromStrings("a", "1", "r", "1", "w", "1"), []sample{{t: 0, v: 0}, {t: 2, v: 1}, {t: 3, v: 2}}),
+						storeSeriesResponse(t, labels.FromStrings("a", "1", "r", "1", "w", "1"), []sample{{t: 5, v: 5}, {t: 6, v: 6}, {t: 7, v: 7}}),
+						storeSeriesResponse(t, labels.FromStrings("a", "1", "r", "1", "x", "1"), []sample{{t: 2, v: 2}, {t: 3, v: 3}, {t: 4, v: 4}}, []sample{{t: 1, v: 1}, {t: 2, v: 2}, {t: 3, v: 3}}),
+						storeSeriesResponse(t, labels.FromStrings("a", "1", "r", "1", "x", "1"), []sample{{t: 100, v: 1}, {t: 300, v: 3}, {t: 400, v: 4}}),
+						storeSeriesResponse(t, labels.FromStrings("a", "1", "r", "2", "w", "1"), []sample{{t: 5, v: 5}, {t: 7, v: 7}}),
 					},
 				},
 				&testStoreServer{
 					resps: []*storepb.SeriesResponse{
-						storeSeriesResponse(t, labels.FromStrings("a", "1", "r", "2", "w", "1"), []sample{{2, 1}}),
-						storeSeriesResponse(t, labels.FromStrings("a", "1", "r", "2", "w", "1"), []sample{{5, 5}, {6, 6}, {7, 7}}),
-						storeSeriesResponse(t, labels.FromStrings("a", "1", "r", "2", "x", "2"), []sample{{10, 10}, {30, 30}, {40, 40}}),
+						storeSeriesResponse(t, labels.FromStrings("a", "1", "r", "2", "w", "1"), []sample{{t: 2, v: 1}}),
+						storeSeriesResponse(t, labels.FromStrings("a", "1", "r", "2", "w", "1"), []sample{{t: 5, v: 5}, {t: 6, v: 6}, {t: 7, v: 7}}),
+						storeSeriesResponse(t, labels.FromStrings("a", "1", "r", "2", "x", "2"), []sample{{t: 10, v: 10}, {t: 30, v: 30}, {t: 40, v: 40}}),
 					},
 				},
 			},
@@ -668,36 +669,36 @@ func TestQuerier_Select(t *testing.T) {
 			expected: []series{
 				{
 					lset:    labels.FromStrings("a", "1", "r", "1", "w", "1"),
-					samples: []sample{{2, 1}, {3, 2}, {5, 5}, {6, 6}, {7, 7}},
+					samples: []sample{{t: 2, v: 1}, {t: 3, v: 2}, {t: 5, v: 5}, {t: 6, v: 6}, {t: 7, v: 7}},
 				},
 				{
 					lset:    labels.FromStrings("a", "1", "r", "1", "x", "1"),
-					samples: []sample{{1, 1}, {2, 2}, {3, 3}, {4, 4}, {100, 1}, {300, 3}},
+					samples: []sample{{t: 1, v: 1}, {t: 2, v: 2}, {t: 3, v: 3}, {t: 4, v: 4}, {t: 100, v: 1}, {t: 300, v: 3}},
 				},
 				{
 					lset:    labels.FromStrings("a", "1", "r", "2", "w", "1"),
-					samples: []sample{{2, 1}, {5, 5}, {6, 6}, {7, 7}},
+					samples: []sample{{t: 2, v: 1}, {t: 5, v: 5}, {t: 6, v: 6}, {t: 7, v: 7}},
 				},
 				{
 					lset:    labels.FromStrings("a", "1", "r", "2", "x", "2"),
-					samples: []sample{{10, 10}, {30, 30}, {40, 40}},
+					samples: []sample{{t: 10, v: 10}, {t: 30, v: 30}, {t: 40, v: 40}},
 				},
 			},
 			expectedAfterDedup: []series{
 				{
 					lset: labels.FromStrings("a", "1", "w", "1"),
 					// We don't expect correctness here, it's just random non-replica data.
-					samples: []sample{{2, 1}, {3, 2}, {5, 5}, {6, 6}, {7, 7}},
+					samples: []sample{{t: 2, v: 1}, {t: 3, v: 2}, {t: 5, v: 5}, {t: 6, v: 6}, {t: 7, v: 7}},
 				},
 				{
 					lset: labels.FromStrings("a", "1", "x", "1"),
 					// We don't expect correctness here, it's just random non-replica data.
-					samples: []sample{{1, 1}, {2, 2}, {3, 3}, {100, 1}, {300, 3}},
+					samples: []sample{{t: 1, v: 1}, {t: 2, v: 2}, {t: 3, v: 3}, {t: 100, v: 1}, {t: 300, v: 3}},
 				},
 				{
 					lset: labels.FromStrings("a", "1", "x", "2"),
 					// We don't expect correctness here, it's just random non-replica data.
-					samples: []sample{{10, 10}, {30, 30}, {40, 40}},
+					samples: []sample{{t: 10, v: 10}, {t: 30, v: 30}, {t: 40, v: 40}},
 				},
 			},
 		},
@@ -706,25 +707,25 @@ func TestQuerier_Select(t *testing.T) {
 			storeEndpoints: []storepb.StoreServer{
 				&testStoreServer{
 					resps: []*storepb.SeriesResponse{
-						storeSeriesResponse(t, labels.FromStrings("a", "1", "r", "1", "w", "1"), []sample{{0, 0}, {2, 1}, {3, 2}}),
-						storeSeriesResponse(t, labels.FromStrings("a", "1", "r", "1", "w", "1"), []sample{{5, 5}, {6, 6}, {7, 7}}),
-						storeSeriesResponse(t, labels.FromStrings("a", "1", "r", "1", "x", "1"), []sample{{2, 2}, {3, 3}, {4, 4}}, []sample{{1, 1}, {2, 2}, {3, 3}}),
-						storeSeriesResponse(t, labels.FromStrings("a", "1", "r", "1", "x", "1"), []sample{{100, 1}, {300, 3}, {400, 4}}),
-						storeSeriesResponse(t, labels.FromStrings("a", "1", "r", "2", "w", "1"), []sample{{5, 5}, {7, 7}}),
+						storeSeriesResponse(t, labels.FromStrings("a", "1", "r", "1", "w", "1"), []sample{{t: 0, v: 0}, {t: 2, v: 1}, {t: 3, v: 2}}),
+						storeSeriesResponse(t, labels.FromStrings("a", "1", "r", "1", "w", "1"), []sample{{t: 5, v: 5}, {t: 6, v: 6}, {t: 7, v: 7}}),
+						storeSeriesResponse(t, labels.FromStrings("a", "1", "r", "1", "x", "1"), []sample{{t: 2, v: 2}, {t: 3, v: 3}, {t: 4, v: 4}}, []sample{{t: 1, v: 1}, {t: 2, v: 2}, {t: 3, v: 3}}),
+						storeSeriesResponse(t, labels.FromStrings("a", "1", "r", "1", "x", "1"), []sample{{t: 100, v: 1}, {t: 300, v: 3}, {t: 400, v: 4}}),
+						storeSeriesResponse(t, labels.FromStrings("a", "1", "r", "2", "w", "1"), []sample{{t: 5, v: 5}, {t: 7, v: 7}}),
 					},
 					respsWithoutReplicaLabels: []*storepb.SeriesResponse{
-						storeSeriesResponse(t, labels.FromStrings("a", "1", "w", "1"), []sample{{5, 5}, {7, 7}}),
-						storeSeriesResponse(t, labels.FromStrings("a", "1", "w", "1"), []sample{{0, 0}, {2, 1}, {3, 2}}),
-						storeSeriesResponse(t, labels.FromStrings("a", "1", "w", "1"), []sample{{5, 5}, {6, 6}, {7, 7}}),
-						storeSeriesResponse(t, labels.FromStrings("a", "1", "x", "1"), []sample{{2, 2}, {3, 3}, {4, 4}}, []sample{{1, 1}, {2, 2}, {3, 3}}),
-						storeSeriesResponse(t, labels.FromStrings("a", "1", "x", "1"), []sample{{100, 1}, {300, 3}, {400, 4}}),
+						storeSeriesResponse(t, labels.FromStrings("a", "1", "w", "1"), []sample{{t: 5, v: 5}, {t: 7, v: 7}}),
+						storeSeriesResponse(t, labels.FromStrings("a", "1", "w", "1"), []sample{{t: 0, v: 0}, {t: 2, v: 1}, {t: 3, v: 2}}),
+						storeSeriesResponse(t, labels.FromStrings("a", "1", "w", "1"), []sample{{t: 5, v: 5}, {t: 6, v: 6}, {t: 7, v: 7}}),
+						storeSeriesResponse(t, labels.FromStrings("a", "1", "x", "1"), []sample{{t: 2, v: 2}, {t: 3, v: 3}, {t: 4, v: 4}}, []sample{{t: 1, v: 1}, {t: 2, v: 2}, {t: 3, v: 3}}),
+						storeSeriesResponse(t, labels.FromStrings("a", "1", "x", "1"), []sample{{t: 100, v: 1}, {t: 300, v: 3}, {t: 400, v: 4}}),
 					},
 				},
 				&testStoreServer{
 					resps: []*storepb.SeriesResponse{
-						storeSeriesResponse(t, labels.FromStrings("a", "1", "r", "2", "w", "1"), []sample{{2, 1}}),
-						storeSeriesResponse(t, labels.FromStrings("a", "1", "r", "2", "w", "1"), []sample{{5, 5}, {6, 6}, {7, 7}}),
-						storeSeriesResponse(t, labels.FromStrings("a", "1", "r", "2", "x", "2"), []sample{{10, 10}, {30, 30}, {40, 40}}),
+						storeSeriesResponse(t, labels.FromStrings("a", "1", "r", "2", "w", "1"), []sample{{t: 2, v: 1}}),
+						storeSeriesResponse(t, labels.FromStrings("a", "1", "r", "2", "w", "1"), []sample{{t: 5, v: 5}, {t: 6, v: 6}, {t: 7, v: 7}}),
+						storeSeriesResponse(t, labels.FromStrings("a", "1", "r", "2", "x", "2"), []sample{{t: 10, v: 10}, {t: 30, v: 30}, {t: 40, v: 40}}),
 					},
 				},
 			},
@@ -735,36 +736,36 @@ func TestQuerier_Select(t *testing.T) {
 			expected: []series{
 				{
 					lset:    labels.FromStrings("a", "1", "r", "1", "w", "1"),
-					samples: []sample{{2, 1}, {3, 2}, {5, 5}, {6, 6}, {7, 7}},
+					samples: []sample{{t: 2, v: 1}, {t: 3, v: 2}, {t: 5, v: 5}, {t: 6, v: 6}, {t: 7, v: 7}},
 				},
 				{
 					lset:    labels.FromStrings("a", "1", "r", "1", "x", "1"),
-					samples: []sample{{1, 1}, {2, 2}, {3, 3}, {4, 4}, {100, 1}, {300, 3}},
+					samples: []sample{{t: 1, v: 1}, {t: 2, v: 2}, {t: 3, v: 3}, {t: 4, v: 4}, {t: 100, v: 1}, {t: 300, v: 3}},
 				},
 				{
 					lset:    labels.FromStrings("a", "1", "r", "2", "w", "1"),
-					samples: []sample{{2, 1}, {5, 5}, {6, 6}, {7, 7}},
+					samples: []sample{{t: 2, v: 1}, {t: 5, v: 5}, {t: 6, v: 6}, {t: 7, v: 7}},
 				},
 				{
 					lset:    labels.FromStrings("a", "1", "r", "2", "x", "2"),
-					samples: []sample{{10, 10}, {30, 30}, {40, 40}},
+					samples: []sample{{t: 10, v: 10}, {t: 30, v: 30}, {t: 40, v: 40}},
 				},
 			},
 			expectedAfterDedup: []series{
 				{
 					lset: labels.FromStrings("a", "1", "w", "1"),
 					// We don't expect correctness here, it's just random non-replica data.
-					samples: []sample{{2, 1}, {3, 2}, {5, 5}, {6, 6}, {7, 7}},
+					samples: []sample{{t: 2, v: 1}, {t: 3, v: 2}, {t: 5, v: 5}, {t: 6, v: 6}, {t: 7, v: 7}},
 				},
 				{
 					lset: labels.FromStrings("a", "1", "x", "1"),
 					// We don't expect correctness here, it's just random non-replica data.
-					samples: []sample{{1, 1}, {2, 2}, {3, 3}, {100, 1}, {300, 3}},
+					samples: []sample{{t: 1, v: 1}, {t: 2, v: 2}, {t: 3, v: 3}, {t: 100, v: 1}, {t: 300, v: 3}},
 				},
 				{
 					lset: labels.FromStrings("a", "1", "x", "2"),
 					// We don't expect correctness here, it's just random non-replica data.
-					samples: []sample{{10, 10}, {30, 30}, {40, 40}},
+					samples: []sample{{t: 10, v: 10}, {t: 30, v: 30}, {t: 40, v: 40}},
 				},
 			},
 		},
@@ -819,7 +820,7 @@ func TestQuerier_Select(t *testing.T) {
 					// Integration test: Make sure the PromQL would select exactly the same.
 					t.Run("through PromQL with 100s step", func(t *testing.T) {
 						catcher := &querierResponseCatcher{t: t, Querier: q}
-						q, err := e.NewRangeQuery(context.Background(), &mockedQueryable{querier: catcher}, promql.NewPrometheusQueryOpts(false, 0), tcase.equivalentQuery, timestamp.Time(tcase.mint), timestamp.Time(tcase.maxt), 100*time.Second)
+						q, err := e.NewRangeQuery(context.Background(), &mockedQueryable{querier: catcher}, promql.NewPrometheusQueryOpts(false, 0, nil), tcase.equivalentQuery, timestamp.Time(tcase.mint), timestamp.Time(tcase.maxt), 100*time.Second)
 						testutil.Ok(t, err)
 						t.Cleanup(q.Close)
 
@@ -1023,11 +1024,13 @@ func (s *mockedSeriesIterator) Seek(t int64) chunkenc.ValueType {
 		return s.samples[n].t >= t
 	})
 
-	if s.cur < len(s.samples) {
-		return chunkenc.ValFloat
+	if s.cur >= len(s.samples) {
+		return chunkenc.ValNone
 	}
-
-	return chunkenc.ValNone
+	if s.samples[s.cur].h != nil {
+		return chunkenc.ValHistogram
+	}
+	return chunkenc.ValFloat
 }
 
 func (s *mockedSeriesIterator) At() (t int64, v float64) {
@@ -1035,9 +1038,9 @@ func (s *mockedSeriesIterator) At() (t int64, v float64) {
 	return sample.t, sample.v
 }
 
-// TODO(rabenhorst): Needs to be implemented for native histogram support.
 func (s *mockedSeriesIterator) AtHistogram(*histogram.Histogram) (int64, *histogram.Histogram) {
-	panic("not implemented")
+	sample := s.samples[s.cur]
+	return sample.t, sample.h
 }
 
 func (s *mockedSeriesIterator) AtFloatHistogram(*histogram.FloatHistogram) (int64, *histogram.FloatHistogram) {
@@ -1048,13 +1051,19 @@ func (s *mockedSeriesIterator) AtT() int64 {
 	return s.samples[s.cur].t
 }
 
+func (s *mockedSeriesIterator) AtST() int64 {
+	return 0
+}
+
 func (s *mockedSeriesIterator) Next() chunkenc.ValueType {
 	s.cur++
-	if s.cur < len(s.samples) {
-		return chunkenc.ValFloat
+	if s.cur >= len(s.samples) {
+		return chunkenc.ValNone
 	}
-
-	return chunkenc.ValNone
+	if s.samples[s.cur].h != nil {
+		return chunkenc.ValHistogram
+	}
+	return chunkenc.ValFloat
 }
 
 func (s *mockedSeriesIterator) Err() error { return nil }
@@ -1092,7 +1101,7 @@ func TestQuerierWithDedupUnderstoodByPromQL_Rate(t *testing.T) {
 			MaxSamples: math.MaxInt64,
 		})
 		t.Run("Rate=5mStep=100s", func(t *testing.T) {
-			q, err := e.NewRangeQuery(context.Background(), &mockedQueryable{querier: q}, promql.NewPrometheusQueryOpts(false, 0), `rate(gitlab_transaction_cache_read_hit_count_total[5m])`, timestamp.Time(realSeriesWithStaleMarkerMint).Add(5*time.Minute), timestamp.Time(realSeriesWithStaleMarkerMaxt), 100*time.Second)
+			q, err := e.NewRangeQuery(context.Background(), &mockedQueryable{querier: q}, promql.NewPrometheusQueryOpts(false, 0, nil), `rate(gitlab_transaction_cache_read_hit_count_total[5m])`, timestamp.Time(realSeriesWithStaleMarkerMint).Add(5*time.Minute), timestamp.Time(realSeriesWithStaleMarkerMaxt), 100*time.Second)
 			testutil.Ok(t, err)
 
 			r := q.Exec(context.Background())
@@ -1121,7 +1130,7 @@ func TestQuerierWithDedupUnderstoodByPromQL_Rate(t *testing.T) {
 			}, vec)
 		})
 		t.Run("Rate=30mStep=500s", func(t *testing.T) {
-			q, err := e.NewRangeQuery(context.Background(), &mockedQueryable{querier: q}, promql.NewPrometheusQueryOpts(false, 0), `rate(gitlab_transaction_cache_read_hit_count_total[30m])`, timestamp.Time(realSeriesWithStaleMarkerMint).Add(30*time.Minute), timestamp.Time(realSeriesWithStaleMarkerMaxt), 500*time.Second)
+			q, err := e.NewRangeQuery(context.Background(), &mockedQueryable{querier: q}, promql.NewPrometheusQueryOpts(false, 0, nil), `rate(gitlab_transaction_cache_read_hit_count_total[30m])`, timestamp.Time(realSeriesWithStaleMarkerMint).Add(30*time.Minute), timestamp.Time(realSeriesWithStaleMarkerMaxt), 500*time.Second)
 			testutil.Ok(t, err)
 
 			r := q.Exec(context.Background())
@@ -1162,7 +1171,7 @@ func TestQuerierWithDedupUnderstoodByPromQL_Rate(t *testing.T) {
 			MaxSamples: math.MaxInt64,
 		})
 		t.Run("Rate=5mStep=100s", func(t *testing.T) {
-			q, err := e.NewRangeQuery(context.Background(), &mockedQueryable{querier: q}, promql.NewPrometheusQueryOpts(false, 0), `rate(gitlab_transaction_cache_read_hit_count_total[5m])`, timestamp.Time(realSeriesWithStaleMarkerMint).Add(5*time.Minute), timestamp.Time(realSeriesWithStaleMarkerMaxt), 100*time.Second)
+			q, err := e.NewRangeQuery(context.Background(), &mockedQueryable{querier: q}, promql.NewPrometheusQueryOpts(false, 0, nil), `rate(gitlab_transaction_cache_read_hit_count_total[5m])`, timestamp.Time(realSeriesWithStaleMarkerMint).Add(5*time.Minute), timestamp.Time(realSeriesWithStaleMarkerMaxt), 100*time.Second)
 			testutil.Ok(t, err)
 
 			r := q.Exec(context.Background())
@@ -1186,7 +1195,7 @@ func TestQuerierWithDedupUnderstoodByPromQL_Rate(t *testing.T) {
 			}, vec)
 		})
 		t.Run("Rate=30mStep=500s", func(t *testing.T) {
-			q, err := e.NewRangeQuery(context.Background(), &mockedQueryable{querier: q}, promql.NewPrometheusQueryOpts(false, 0), `rate(gitlab_transaction_cache_read_hit_count_total[30m])`, timestamp.Time(realSeriesWithStaleMarkerMint).Add(30*time.Minute), timestamp.Time(realSeriesWithStaleMarkerMaxt), 500*time.Second)
+			q, err := e.NewRangeQuery(context.Background(), &mockedQueryable{querier: q}, promql.NewPrometheusQueryOpts(false, 0, nil), `rate(gitlab_transaction_cache_read_hit_count_total[30m])`, timestamp.Time(realSeriesWithStaleMarkerMint).Add(30*time.Minute), timestamp.Time(realSeriesWithStaleMarkerMaxt), 500*time.Second)
 			testutil.Ok(t, err)
 
 			r := q.Exec(context.Background())
@@ -1210,14 +1219,20 @@ func TestQuerierWithDedupUnderstoodByPromQL_Rate(t *testing.T) {
 const hackyStaleMarker = float64(-99999999)
 
 func expandSeries(t testing.TB, it chunkenc.Iterator) (res []sample) {
-	for it.Next() != chunkenc.ValNone {
-		t, v := it.At()
-		// Nan != Nan, so substitute for another value.
-		// This is required for testutil.Equals to work deterministically.
-		if math.IsNaN(v) {
-			v = hackyStaleMarker
+	for valType := it.Next(); valType != chunkenc.ValNone; valType = it.Next() {
+		switch valType {
+		case chunkenc.ValFloat:
+			t, v := it.At()
+			// Nan != Nan, so substitute for another value.
+			// This is required for testutil.Equals to work deterministically.
+			if math.IsNaN(v) {
+				v = hackyStaleMarker
+			}
+			res = append(res, sample{t: t, v: v})
+		case chunkenc.ValHistogram:
+			t, h := it.AtHistogram(nil)
+			res = append(res, sample{t: t, h: h})
 		}
-		res = append(res, sample{t, v})
 	}
 	testutil.Ok(t, it.Err())
 	return res
@@ -1265,7 +1280,7 @@ func storeSeriesResponse(t testing.TB, lset labels.Labels, smplChunks ...[]sampl
 		testutil.Ok(t, err)
 
 		for _, smpl := range smpls {
-			a.Append(smpl.t, smpl.v)
+			a.Append(0, smpl.t, smpl.v)
 		}
 
 		ch := storepb.AggrChunk{
@@ -1406,6 +1421,125 @@ func TestMaxResolutionFromSelectHints(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			res := maxResolutionFromSelectHints(tc.maxResolutionMillis, tc.hints.Range, tc.hints.Func)
 			testutil.Equals(t, tc.expected, res)
+		})
+	}
+}
+
+func TestQuerier_XOR2(t *testing.T) {
+	t.Parallel()
+
+	mkXOR2Series := func(lset labels.Labels, smpls []sample) *storepb.SeriesResponse {
+		c := chunkenc.NewXOR2Chunk()
+		a, err := c.Appender()
+		testutil.Ok(t, err)
+		for _, s := range smpls {
+			a.Append(s.t-10, s.t, s.v)
+		}
+		var lbls []labelpb.ZLabel
+		lset.Range(func(l labels.Label) {
+			lbls = append(lbls, labelpb.ZLabel{Name: l.Name, Value: l.Value})
+		})
+		return storepb.NewSeriesResponse(&storepb.Series{
+			Labels: lbls,
+			Chunks: []storepb.AggrChunk{{
+				MinTime: smpls[0].t,
+				MaxTime: smpls[len(smpls)-1].t,
+				Raw:     &storepb.Chunk{Type: storepb.Chunk_XOR2, Data: c.Bytes()},
+			}},
+		})
+	}
+
+	testProxy := &testStoreServer{
+		resps: []*storepb.SeriesResponse{
+			mkXOR2Series(labels.FromStrings("__name__", "xor2_requests_total", "instance", "a"), []sample{{t: 10000, v: 10}, {t: 20000, v: 20}, {t: 30000, v: 30}}),
+			mkXOR2Series(labels.FromStrings("__name__", "xor2_requests_total", "instance", "b"), []sample{{t: 10000, v: 5}, {t: 20000, v: 15}, {t: 30000, v: 25}}),
+		},
+	}
+
+	timeout := 10 * time.Second
+	q := NewQueryableCreator(nil, nil, newProxyStore(testProxy), 2, timeout, dedup.AlgorithmPenalty, 1)(
+		false, nil, nil, 0, false, false, nil, NoopSeriesStatsReporter,
+	)
+	engine := promql.NewEngine(promql.EngineOpts{MaxSamples: math.MaxInt32, Timeout: timeout})
+
+	t.Run("sum", func(t *testing.T) {
+		qry, err := engine.NewInstantQuery(t.Context(), q, promql.NewPrometheusQueryOpts(false, 0, nil), "sum(xor2_requests_total)", time.UnixMilli(30000))
+		testutil.Ok(t, err)
+		t.Cleanup(qry.Close)
+		res := qry.Exec(t.Context())
+		testutil.Ok(t, res.Err)
+		vec, err := res.Vector()
+		testutil.Ok(t, err)
+		testutil.Equals(t, 1, len(vec))
+		testutil.Equals(t, 55.0, vec[0].F)
+	})
+
+	t.Run("rate", func(t *testing.T) {
+		qry, err := engine.NewInstantQuery(t.Context(), q, promql.NewPrometheusQueryOpts(false, 0, nil), "sum(rate(xor2_requests_total[20s]))", time.UnixMilli(30000))
+		testutil.Ok(t, err)
+		t.Cleanup(qry.Close)
+		res := qry.Exec(t.Context())
+		testutil.Ok(t, res.Err)
+		vec, err := res.Vector()
+		testutil.Ok(t, err)
+		testutil.Equals(t, 1, len(vec))
+		testutil.Equals(t, 2.0, vec[0].F)
+	})
+
+	t.Run("select_preserves_st", func(t *testing.T) {
+		qr, err := q.Querier(10000, 30000)
+		testutil.Ok(t, err)
+		t.Cleanup(func() { testutil.Ok(t, qr.Close()) })
+
+		ss := qr.Select(t.Context(), true, nil, labels.MustNewMatcher(labels.MatchEqual, "__name__", "xor2_requests_total"))
+		var seen int
+		for ss.Next() {
+			seen++
+			it := ss.At().Iterator(nil)
+			var samples int
+			for it.Next() != chunkenc.ValNone {
+				samples++
+				ts, _ := it.At()
+				testutil.Equals(t, ts-10, it.AtST())
+			}
+			testutil.Ok(t, it.Err())
+			testutil.Equals(t, 3, samples)
+		}
+		testutil.Ok(t, ss.Err())
+		testutil.Equals(t, 2, seen)
+	})
+
+	for _, algo := range []string{dedup.AlgorithmPenalty, dedup.AlgorithmChain} {
+		t.Run("dedup="+algo, func(t *testing.T) {
+			dedupProxy := &testStoreServer{
+				resps: []*storepb.SeriesResponse{
+					mkXOR2Series(labels.FromStrings("__name__", "xor2_requests_total", "instance", "a", "replica", "0"), []sample{{t: 10000, v: 10}, {t: 20000, v: 20}, {t: 30000, v: 30}}),
+					mkXOR2Series(labels.FromStrings("__name__", "xor2_requests_total", "instance", "a", "replica", "1"), []sample{{t: 10000, v: 10}, {t: 20000, v: 20}, {t: 30000, v: 30}}),
+				},
+			}
+			dq := NewQueryableCreator(nil, nil, newProxyStore(dedupProxy), 2, timeout, algo, 1)(
+				true, []string{"replica"}, nil, 0, false, false, nil, NoopSeriesStatsReporter,
+			)
+
+			qry, err := engine.NewInstantQuery(t.Context(), dq, promql.NewPrometheusQueryOpts(false, 0, nil), "sum(xor2_requests_total)", time.UnixMilli(30000))
+			testutil.Ok(t, err)
+			t.Cleanup(qry.Close)
+			res := qry.Exec(t.Context())
+			testutil.Ok(t, res.Err)
+			vec, err := res.Vector()
+			testutil.Ok(t, err)
+			testutil.Equals(t, 1, len(vec))
+			testutil.Equals(t, 30.0, vec[0].F)
+
+			rateQry, err := engine.NewInstantQuery(t.Context(), dq, promql.NewPrometheusQueryOpts(false, 0, nil), "sum(rate(xor2_requests_total[20s]))", time.UnixMilli(30000))
+			testutil.Ok(t, err)
+			t.Cleanup(rateQry.Close)
+			rateRes := rateQry.Exec(t.Context())
+			testutil.Ok(t, rateRes.Err)
+			rateVec, err := rateRes.Vector()
+			testutil.Ok(t, err)
+			testutil.Equals(t, 1, len(rateVec))
+			testutil.Equals(t, 1.0, rateVec[0].F)
 		})
 	}
 }
