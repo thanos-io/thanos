@@ -2,8 +2,6 @@ module github.com/thanos-io/thanos
 
 go 1.26.10
 
-toolchain go1.27.5
-
 require (
 	capnproto.org/go/capnp/v3 v3.1.0-alpha.1
 	cloud.google.com/go/trace v1.16.0
