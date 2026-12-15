@@ -2167,6 +2167,13 @@ func (s *BucketStore) LabelValues(ctx context.Context, req *storepb.LabelValuesR
 				if err != nil {
 					return errors.Wrapf(err, "index header label values for block %s", b.meta.ULID)
 				}
+				// The index-header reader may return strings that point into its memory-mapped
+				// file. They must not outlive indexr: once it is closed, the block can be closed
+				// and unmapped while the response is still being merged and marshalled.
+				// Copy them while indexr still holds the block open.
+				for i := range res {
+					res[i] = strings.Clone(res[i])
+				}
 
 				// Add the external label value as well.
 				if extLabelValue := b.extLset.Get(req.Label); extLabelValue != "" {
