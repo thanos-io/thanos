@@ -12,6 +12,7 @@ We use *breaking :warning:* to mark changes that are not backward compatible (re
 
 ### Added
 
+- [#9200](https://github.com/thanos-io/thanos/pull/9200): Rule: Expose `RawExpr`, `FiredAt`, `toJson`, and `addDuration` in `--alert.query-template` for structured alert source URLs.
 - [#9172](https://github.com/thanos-io/thanos/pull/9172): *: Add end-to-end XOR2 float chunk encoding support across StoreAPI, Sidecar, Store Gateway, Query, Receive, Rule, and Compactor (`--tsdb.float-chunk-encoding` on Receive and Rule, `--compact.float-chunk-encoding` on Compactor). Upgrade all Queriers (and any other StoreAPI clients) before enabling `xor2` or uploading XOR2 blocks.
 - [#9086](https://github.com/thanos-io/thanos/pull/9086) Thanos Receive: Add `--tsdb.block-reload-interval` to configure the TSDB block reload and head-chunk memory-mapping interval.
 - [#9059](https://github.com/thanos-io/thanos/issues/9059) Store: Add `thanos_bucket_store_chunk_pool_used_bytes` and `thanos_bucket_store_chunk_pool_max_bytes` gauges for the chunk pool.
@@ -23,6 +24,7 @@ We use *breaking :warning:* to mark changes that are not backward compatible (re
 
 ### Fixed
 
+- [#9199](https://github.com/thanos-io/thanos/pull/9199): Rule: Respect `--query.only-prometheus-params` in stateless alert `for` state restoration queries (`NewPromClientsQueryable`).
 - [#9189](https://github.com/thanos-io/thanos/pull/9189): Query-Frontend: Shard queries that use the experimental `info()` function only by the `job` and `instance` labels, so data labels added from `target_info` give the same result as the unsharded query.
 - [#9189](https://github.com/thanos-io/thanos/pull/9189): Query-Frontend: Do not vertically shard `histogram_fraction` and `histogram_quantiles` by the `le` label, as already done for `histogram_quantile`, so results over classic histograms are not computed from partial buckets.
 - [#9172](https://github.com/thanos-io/thanos/pull/9172): Query: Fix `Seek(t <= 0)` before the first `Next()` on `chunkSeriesIterator`, `lazyChunkSeriesIterator`, and `histogramResetDetector` returning `ValNone` prematurely when the underlying iterator initializes `t=0`.
