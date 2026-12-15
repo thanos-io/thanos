@@ -19,15 +19,21 @@ import (
 )
 
 type fakeTracePatcher struct {
-	mu     sync.Mutex
-	reqs   []*pb.PatchTracesRequest
-	closed bool
+	mu           sync.Mutex
+	reqs         []*pb.PatchTracesRequest
+	hadDeadlines []bool
+	closed       bool
 }
 
-func (f *fakeTracePatcher) PatchTraces(_ context.Context, r *pb.PatchTracesRequest) error {
+func (f *fakeTracePatcher) PatchTraces(ctx context.Context, r *pb.PatchTracesRequest) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	_, hasDeadline := ctx.Deadline()
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.reqs = append(f.reqs, r)
+	f.hadDeadlines = append(f.hadDeadlines, hasDeadline)
 	return nil
 }
 
@@ -115,4 +121,22 @@ func TestTraceRecorder(t *testing.T) {
 	testutil.Equals(t, false, hasNil)
 	testutil.Equals(t, "val", sp.Labels["custom"])
 	testutil.Equals(t, start.String()+"k=v ", sp.Labels["event_0"])
+}
+
+func TestTraceRecorderFlushAfterContextCancel(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	patcher := &fakeTracePatcher{}
+	rec, err := newTraceRecorder(ctx, "test-project", patcher, log.NewNopLogger())
+	testutil.Ok(t, err)
+
+	rec.RecordSpan(basictracer.RawSpan{
+		Context:   basictracer.SpanContext{TraceID: 1, SpanID: 2, Sampled: true},
+		Operation: "/shutdown",
+		Start:     time.Now(),
+	})
+	cancel()
+	testutil.Ok(t, rec.Close())
+
+	testutil.Equals(t, 1, len(patcher.reqs))
+	testutil.Equals(t, []bool{true}, patcher.hadDeadlines)
 }

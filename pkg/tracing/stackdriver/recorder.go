@@ -21,6 +21,8 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
+const uploadTimeout = 10 * time.Second
+
 var _ basictracer.SpanRecorder = (*traceRecorder)(nil)
 
 type tracePatcher interface {
@@ -106,7 +108,10 @@ func (r *traceRecorder) Close() error {
 }
 
 func (r *traceRecorder) upload(traces []*pb.Trace) error {
-	return r.client.PatchTraces(r.ctx, &pb.PatchTracesRequest{
+	// Detach from r.ctx cancellation so Close() can flush buffered spans during shutdown.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.ctx), uploadTimeout)
+	defer cancel()
+	return r.client.PatchTraces(ctx, &pb.PatchTracesRequest{
 		ProjectId: r.project,
 		Traces:    &pb.Traces{Traces: traces},
 	})
