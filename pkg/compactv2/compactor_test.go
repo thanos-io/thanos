@@ -681,7 +681,7 @@ func readBlockSeries(t *testing.T, bDir string) []seriesSamples {
 	k, v := index.AllPostingsKey()
 	all, err := indexr.Postings(ctx, k, v)
 	testutil.Ok(t, err)
-	all = indexr.SortedPostings(all)
+	all = indexr.SortedPostings(ctx, all)
 
 	var builder labels.ScratchBuilder
 	var series []seriesSamples
