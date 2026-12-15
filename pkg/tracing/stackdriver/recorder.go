@@ -157,7 +157,7 @@ func convertTags(tags opentracing.Tags) map[string]string {
 		case float64:
 			lbls[k] = strconv.FormatFloat(v, 'g', -1, 64)
 		default:
-			lbls[k] = fmt.Sprint(v)
+			lbls[k] = fmt.Sprintf("%v", v)
 		}
 	}
 	return lbls
