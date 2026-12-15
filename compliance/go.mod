@@ -5,7 +5,7 @@ go 1.26.10
 require (
 	github.com/prometheus/client_golang/exp v0.0.0-20261130133235-4d062752e5d6
 	github.com/prometheus/compliance v0.0.0-20261029144141-6ae8d35df52c
-	github.com/prometheus/prometheus v0.317.0-rc.0.0.20261210154805-bbec65ff1057
+	github.com/prometheus/prometheus v0.317.0-rc.0.0.20261215141334-1492150e5e7a
 	github.com/stretchr/testify v1.12.1
 	github.com/thanos-io/thanos v0.0.0-00010101000000-000000000000
 	google.golang.org/grpc v1.85.0
@@ -80,8 +80,8 @@ require (
 	go.uber.org/goleak v1.3.0 // indirect
 	go.yaml.in/yaml/v2 v2.4.5 // indirect
 	go.yaml.in/yaml/v3 v3.0.6 // indirect
-	golang.org/x/crypto v0.59.0 // indirect
-	golang.org/x/net v0.63.0 // indirect
+	golang.org/x/crypto v0.60.0 // indirect
+	golang.org/x/net v0.64.0 // indirect
 	golang.org/x/oauth2 v0.38.0 // indirect
 	golang.org/x/sync v0.25.0 // indirect
 	golang.org/x/sys v0.50.0 // indirect
