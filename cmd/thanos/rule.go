@@ -6,8 +6,8 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
-	"html/template"
 	"math/rand"
 	"net/http"
 	"net/url"
@@ -126,7 +126,9 @@ const (
 )
 
 type Expression struct {
-	Expr string
+	Expr    string
+	RawExpr string
+	FiredAt time.Time
 }
 
 func (rc *ruleConfig) registerFlag(cmd extkingpin.FlagClause) {
@@ -394,7 +396,8 @@ func runRule(
 		queryCfg = append(queryCfg, grpcQueryCfg...)
 	}
 
-	if err := validateTemplate(*conf.alertmgr.alertSourceTemplate); err != nil {
+	alertQueryTemplate, err := parseAlertQueryTemplate(*conf.alertmgr.alertSourceTemplate)
+	if err != nil {
 		return errors.Wrap(err, "invalid alert source template")
 	}
 
@@ -517,7 +520,7 @@ func runRule(
 		// Use a separate queryable to restore the ALERTS firing states.
 		// We cannot use remoteStore directly because it uses remote read for
 		// query. However, remote read is not implemented in Thanos Receiver.
-		queryable = thanosrules.NewPromClientsQueryable(logger, queryClients, promClients, conf.query.httpMethod, conf.query.step, conf.ignoredLabelNames)
+		queryable = thanosrules.NewPromClientsQueryable(logger, queryClients, promClients, conf.query.httpMethod, conf.query.step, conf.ignoredLabelNames, conf.query.doNotAddThanosParams)
 	} else {
 		tsdbDB, err = tsdb.Open(conf.dataDir, logutil.GoKitLogToSlog(log.With(logger, "component", "tsdb")), reg, tsdbOpts, nil)
 		if err != nil {
@@ -627,7 +630,7 @@ func runRule(
 				if alrt.State == rules.StatePending {
 					continue
 				}
-				expressionURL, err := tableLinkForExpression(*conf.alertmgr.alertSourceTemplate, expr)
+				expressionURL, err := executeAlertQueryTemplate(alertQueryTemplate, expr, alrt.FiredAt)
 				if err != nil {
 					level.Warn(logger).Log("msg", "failed to generate link for expression", "expr", expr, "err", err)
 				}
@@ -1133,34 +1136,45 @@ func reloadRules(logger log.Logger,
 	return errs.Err()
 }
 
-func tableLinkForExpression(tmpl string, expr string) (string, error) {
-	// template example: "/graph?g0.expr={{.Expr}}&g0.tab=1"
-	escapedExpression := url.QueryEscape(expr)
+var alertQueryTemplateFuncs = texttemplate.FuncMap{
+	"toJson": func(v any) (string, error) {
+		b, err := json.Marshal(v)
+		if err != nil {
+			return "", err
+		}
+		return string(b), nil
+	},
+	"addDuration": func(t time.Time, d string) (time.Time, error) {
+		dur, err := time.ParseDuration(d)
+		if err != nil {
+			return time.Time{}, err
+		}
+		return t.Add(dur), nil
+	},
+}
 
-	escapedExpr := Expression{Expr: escapedExpression}
-	t, err := texttemplate.New("url").Parse(tmpl)
+func parseAlertQueryTemplate(tmplStr string) (*texttemplate.Template, error) {
+	tmpl, err := texttemplate.New("url").Funcs(alertQueryTemplateFuncs).Parse(tmplStr)
 	if err != nil {
-		return "", errors.Wrap(err, "failed to parse template")
+		return nil, fmt.Errorf("failed to parse the template: %w", err)
 	}
+	if _, err := executeAlertQueryTemplate(tmpl, "test_expr", time.Unix(0, 0).UTC()); err != nil {
+		return nil, fmt.Errorf("failed to execute the template: %w", err)
+	}
+	return tmpl, nil
+}
 
+func executeAlertQueryTemplate(tmpl *texttemplate.Template, expr string, firedAt time.Time) (string, error) {
+	data := Expression{
+		Expr:    url.QueryEscape(expr),
+		RawExpr: expr,
+		FiredAt: firedAt,
+	}
 	var buf bytes.Buffer
-	if err := t.Execute(&buf, escapedExpr); err != nil {
+	if err := tmpl.Execute(&buf, data); err != nil {
 		return "", errors.Wrap(err, "failed to execute template")
 	}
 	return buf.String(), nil
-}
-
-func validateTemplate(tmplStr string) error {
-	tmpl, err := template.New("test").Parse(tmplStr)
-	if err != nil {
-		return fmt.Errorf("failed to parse the template: %w", err)
-	}
-	var buf bytes.Buffer
-	err = tmpl.Execute(&buf, Expression{Expr: "test_expr"})
-	if err != nil {
-		return fmt.Errorf("failed to execute the template: %w", err)
-	}
-	return nil
 }
 
 // Filter out PromQL related warnings from warning response and keep store related warnings only.
@@ -1260,7 +1274,7 @@ func openStatelessRuleStorage(
 	// flushDeadline is set to 1m, but it is for metadata watcher only so not used here.
 	remoteStore := remote.NewStorage(slogger, reg, func() (int64, error) {
 		return 0, nil
-	}, dataDir, 1*time.Minute, &readyScrapeManager{}, enableTypeAndUnitLabels, agentOpts.EnableMetadataWALRecords, false)
+	}, dataDir, 1*time.Minute, &readyScrapeManager{}, enableTypeAndUnitLabels, agentOpts.EnableMetadataWALRecords, false, false)
 
 	// Open the agent WAL before applying remote storage config so that the initial
 	// WAL segment exists when QueueManager starts its WAL watcher.
