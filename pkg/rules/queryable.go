@@ -26,8 +26,9 @@ import (
 )
 
 type promClientsQueryable struct {
-	httpMethod string
-	step       time.Duration
+	httpMethod           string
+	step                 time.Duration
+	doNotAddThanosParams bool
 
 	logger            log.Logger
 	promClients       []*promclient.Client
@@ -37,9 +38,10 @@ type promClientsQueryable struct {
 	duplicatedQuery prometheus.Counter
 }
 type promClientsQuerier struct {
-	mint, maxt int64
-	step       int64
-	httpMethod string
+	mint, maxt           int64
+	step                 int64
+	httpMethod           string
+	doNotAddThanosParams bool
 
 	logger              log.Logger
 	promClients         []*promclient.Client
@@ -53,29 +55,32 @@ type promClientsQuerier struct {
 
 // NewPromClientsQueryable creates a queryable that queries queriers from Prometheus clients.
 func NewPromClientsQueryable(logger log.Logger, queryClients []*clientconfig.HTTPClient, promClients []*promclient.Client,
-	httpMethod string, step time.Duration, ignoredLabelNames []string) *promClientsQueryable {
+	httpMethod string, step time.Duration, ignoredLabelNames []string, doNotAddThanosParams bool) *promClientsQueryable {
 	return &promClientsQueryable{
-		logger:            logger,
-		queryClients:      queryClients,
-		promClients:       promClients,
-		duplicatedQuery:   promauto.With(nil).NewCounter(prometheus.CounterOpts{}),
-		httpMethod:        httpMethod,
-		step:              step,
-		ignoredLabelNames: ignoredLabelNames,
+		logger:               logger,
+		queryClients:         queryClients,
+		promClients:          promClients,
+		duplicatedQuery:      promauto.With(nil).NewCounter(prometheus.CounterOpts{}),
+		httpMethod:           httpMethod,
+		step:                 step,
+		doNotAddThanosParams: doNotAddThanosParams,
+		ignoredLabelNames:    ignoredLabelNames,
 	}
 }
 
 // Querier returns a new Querier for the given time range.
 func (q *promClientsQueryable) Querier(mint, maxt int64) (storage.Querier, error) {
 	return &promClientsQuerier{
-		mint:                mint,
-		maxt:                maxt,
-		step:                int64(q.step / time.Second),
-		httpMethod:          q.httpMethod,
-		logger:              q.logger,
-		queryClients:        q.queryClients,
-		promClients:         q.promClients,
-		restoreIgnoreLabels: q.ignoredLabelNames,
+		mint:                 mint,
+		maxt:                 maxt,
+		step:                 int64(q.step / time.Second),
+		httpMethod:           q.httpMethod,
+		doNotAddThanosParams: q.doNotAddThanosParams,
+		logger:               q.logger,
+		queryClients:         q.queryClients,
+		promClients:          q.promClients,
+		restoreIgnoreLabels:  q.ignoredLabelNames,
+		duplicatedQuery:      q.duplicatedQuery,
 	}, nil
 }
 
@@ -88,8 +93,9 @@ func (q *promClientsQuerier) Select(ctx context.Context, _ bool, _ *storage.Sele
 		endpoints := RemoveDuplicateQueryEndpoints(q.logger, q.duplicatedQuery, q.queryClients[i].Endpoints())
 		for _, i := range rand.Perm(len(endpoints)) {
 			m, warns, _, err := promClient.QueryRange(ctx, endpoints[i], query, q.mint, q.maxt, q.step, promclient.QueryOptions{
-				Deduplicate: true,
-				Method:      q.httpMethod,
+				Deduplicate:          true,
+				Method:               q.httpMethod,
+				DoNotAddThanosParams: q.doNotAddThanosParams,
 			})
 
 			if err != nil {
