@@ -59,7 +59,20 @@ func TestTraceRecorder(t *testing.T) {
 		Tags: opentracing.Tags{
 			string(ext.SpanKind):       ext.SpanKindRPCServerEnum,
 			string(ext.HTTPMethod):     "GET",
-			string(ext.HTTPStatusCode): 200,
+			string(ext.HTTPStatusCode): uint16(200),
+			string(ext.Error):          true,
+			"int":                      -1,
+			"int8":                     int8(-8),
+			"int16":                    int16(-16),
+			"int32":                    int32(-32),
+			"int64":                    int64(-64),
+			"uint":                     uint(1),
+			"uint8":                    uint8(8),
+			"uint32":                   uint32(32),
+			"uint64":                   uint64(64),
+			"float32":                  float32(1.5),
+			"float64":                  float64(2.25),
+			"nil":                      nil,
 			"custom":                   "val",
 		},
 		Logs: []opentracing.LogRecord{
@@ -82,6 +95,21 @@ func TestTraceRecorder(t *testing.T) {
 	testutil.Equals(t, pb.TraceSpan_RPC_SERVER, sp.Kind)
 	testutil.Equals(t, "GET", sp.Labels["trace.cloud.google.com/http/method"])
 	testutil.Equals(t, "200", sp.Labels["trace.cloud.google.com/http/status_code"])
+	testutil.Equals(t, "server", sp.Labels[string(ext.SpanKind)])
+	testutil.Equals(t, "true", sp.Labels[string(ext.Error)])
+	testutil.Equals(t, "-1", sp.Labels["int"])
+	testutil.Equals(t, "-8", sp.Labels["int8"])
+	testutil.Equals(t, "-16", sp.Labels["int16"])
+	testutil.Equals(t, "-32", sp.Labels["int32"])
+	testutil.Equals(t, "-64", sp.Labels["int64"])
+	testutil.Equals(t, "1", sp.Labels["uint"])
+	testutil.Equals(t, "8", sp.Labels["uint8"])
+	testutil.Equals(t, "32", sp.Labels["uint32"])
+	testutil.Equals(t, "64", sp.Labels["uint64"])
+	testutil.Equals(t, "1.5", sp.Labels["float32"])
+	testutil.Equals(t, "2.25", sp.Labels["float64"])
+	_, hasNil := sp.Labels["nil"]
+	testutil.Equals(t, false, hasNil)
 	testutil.Equals(t, "val", sp.Labels["custom"])
 	testutil.Equals(t, start.String()+"k=v ", sp.Labels["event_0"])
 }

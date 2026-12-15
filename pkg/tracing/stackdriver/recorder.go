@@ -116,10 +116,38 @@ func convertTags(tags opentracing.Tags) map[string]string {
 	lbls := make(map[string]string, len(tags))
 	for k, v := range tags {
 		switch v := v.(type) {
-		case int:
-			lbls[k] = strconv.Itoa(v)
+		case nil:
+			continue
 		case string:
 			lbls[k] = v
+		case bool:
+			lbls[k] = strconv.FormatBool(v)
+		case int:
+			lbls[k] = strconv.Itoa(v)
+		case int8:
+			lbls[k] = strconv.FormatInt(int64(v), 10)
+		case int16:
+			lbls[k] = strconv.FormatInt(int64(v), 10)
+		case int32:
+			lbls[k] = strconv.FormatInt(int64(v), 10)
+		case int64:
+			lbls[k] = strconv.FormatInt(v, 10)
+		case uint:
+			lbls[k] = strconv.FormatUint(uint64(v), 10)
+		case uint8:
+			lbls[k] = strconv.FormatUint(uint64(v), 10)
+		case uint16:
+			lbls[k] = strconv.FormatUint(uint64(v), 10)
+		case uint32:
+			lbls[k] = strconv.FormatUint(uint64(v), 10)
+		case uint64:
+			lbls[k] = strconv.FormatUint(v, 10)
+		case float32:
+			lbls[k] = strconv.FormatFloat(float64(v), 'g', -1, 32)
+		case float64:
+			lbls[k] = strconv.FormatFloat(v, 'g', -1, 64)
+		default:
+			lbls[k] = fmt.Sprint(v)
 		}
 	}
 	return lbls
