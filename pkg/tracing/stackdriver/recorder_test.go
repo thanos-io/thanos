@@ -87,7 +87,10 @@ func TestTraceRecorder(t *testing.T) {
 	testutil.Equals(t, "test-project", req.ProjectId)
 	testutil.Equals(t, 1, len(req.Traces.Traces))
 	tr := req.Traces.Traces[0]
-	testutil.Equals(t, "000000000000001a000000000000001a", tr.TraceId)
+	testutil.Equals(t, "0000000000000000000000000000001a", tr.TraceId)
+	gotID, ok := (&tracer{}).GetTraceIDFromSpanContext(basictracer.SpanContext{TraceID: 0x1a})
+	testutil.Equals(t, true, ok)
+	testutil.Equals(t, tr.TraceId, gotID)
 	testutil.Equals(t, 1, len(tr.Spans))
 	sp := tr.Spans[0]
 	testutil.Equals(t, uint64(42), sp.SpanId)

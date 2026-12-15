@@ -76,7 +76,7 @@ func (r *traceRecorder) RecordSpan(sp basictracer.RawSpan) {
 
 	t := &pb.Trace{
 		ProjectId: r.project,
-		TraceId:   fmt.Sprintf("%016x%016x", sp.Context.TraceID, sp.Context.TraceID),
+		TraceId:   formatTraceID(sp.Context.TraceID),
 		Spans: []*pb.TraceSpan{
 			{
 				SpanId:       sp.Context.SpanID,
@@ -110,6 +110,11 @@ func (r *traceRecorder) upload(traces []*pb.Trace) error {
 		ProjectId: r.project,
 		Traces:    &pb.Traces{Traces: traces},
 	})
+}
+
+// formatTraceID formats basictracer's 64-bit trace ID as a 32-hex-digit Cloud Trace ID with a zero high word.
+func formatTraceID(traceID uint64) string {
+	return fmt.Sprintf("%032x", traceID)
 }
 
 func convertTags(tags opentracing.Tags) map[string]string {
