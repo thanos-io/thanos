@@ -1177,24 +1177,6 @@ func executeAlertQueryTemplate(tmpl *texttemplate.Template, expr string, firedAt
 	return buf.String(), nil
 }
 
-func tableLinkForExpression(tmpl string, expr string, firedAt ...time.Time) (string, error) {
-	// template example: "/graph?g0.expr={{.Expr}}&g0.tab=1"
-	t, err := texttemplate.New("url").Funcs(alertQueryTemplateFuncs).Parse(tmpl)
-	if err != nil {
-		return "", errors.Wrap(err, "failed to parse template")
-	}
-	var ts time.Time
-	if len(firedAt) > 0 {
-		ts = firedAt[0]
-	}
-	return executeAlertQueryTemplate(t, expr, ts)
-}
-
-func validateTemplate(tmplStr string) error {
-	_, err := parseAlertQueryTemplate(tmplStr)
-	return err
-}
-
 // Filter out PromQL related warnings from warning response and keep store related warnings only.
 func filterOutPromQLWarnings(warns []string, logger log.Logger, query string) []string {
 	storeWarnings := make([]string, 0, len(warns))
