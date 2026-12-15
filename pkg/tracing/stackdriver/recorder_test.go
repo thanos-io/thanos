@@ -82,7 +82,7 @@ func TestTraceRecorder(t *testing.T) {
 			"custom":                   "val",
 		},
 		Logs: []opentracing.LogRecord{
-			{Timestamp: start, Fields: []otlog.Field{otlog.String("k", "v")}},
+			{Timestamp: start, Fields: []otlog.Field{otlog.String("k", "v"), otlog.Int("n", 2)}},
 		},
 	})
 	testutil.Ok(t, rec.Close())
@@ -120,7 +120,7 @@ func TestTraceRecorder(t *testing.T) {
 	_, hasNil := sp.Labels["nil"]
 	testutil.Equals(t, false, hasNil)
 	testutil.Equals(t, "val", sp.Labels["custom"])
-	testutil.Equals(t, start.String()+"k=v ", sp.Labels["event_0"])
+	testutil.Equals(t, start.String()+" k=v n=2", sp.Labels["event_0"])
 }
 
 func TestTraceRecorderFlushAfterContextCancel(t *testing.T) {

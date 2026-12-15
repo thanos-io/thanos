@@ -195,10 +195,10 @@ func addLogs(target map[string]string, logs []opentracing.LogRecord) {
 		var buf strings.Builder
 		buf.WriteString(l.Timestamp.String())
 		for _, f := range l.Fields {
+			buf.WriteByte(' ')
 			buf.WriteString(f.Key())
 			buf.WriteByte('=')
 			fmt.Fprint(&buf, f.Value())
-			buf.WriteByte(' ')
 		}
 		target[fmt.Sprintf("event_%d", i)] = buf.String()
 	}
