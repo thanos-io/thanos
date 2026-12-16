@@ -92,6 +92,25 @@ func (cfg *clientConfig) UseGlobalTLSOpts() bool {
 		cfg.TLSConfig.InsecureSkipVerification == nil
 }
 
+// hasExplicitCompression reports whether compression was set on this config.
+// Empty means inherit the default / flag value; Compression is independent of
+// TLS options (see thanos-io/thanos#9211).
+func (cfg *clientConfig) hasExplicitCompression() bool {
+	return cfg.Compression != ""
+}
+
+// resolveCompression returns the compression to use for an endpoint: the
+// endpoint's own value when set, otherwise the default/global value.
+func resolveCompression(endpoint, global string) string {
+	if endpoint != "" {
+		return endpoint
+	}
+	if global == "" {
+		return "none"
+	}
+	return global
+}
+
 // hasTLSConfig returns true if user specified any TLS-specific configuration.
 // This is it set TLS even if 'enabled' is not explicitly set.
 func (tc *tlsConfig) hasTLSConfig() bool {
@@ -151,8 +170,10 @@ func (tc *tlsConfig) applyDefaults(fallback *tlsConfig) {
 }
 
 func (cfg *clientConfig) validateCompression() error {
+	// Empty means inherit the default / flag compression; do not rewrite it to
+	// "none" here or hasExplicitCompression cannot tell unset from explicit none.
 	if cfg.Compression == "" {
-		cfg.Compression = "none"
+		return nil
 	}
 	if cfg.Compression != "none" && cfg.Compression != "snappy" {
 		return errors.Newf("invalid compression: %s, must be 'none' or 'snappy'", cfg.Compression)
@@ -209,6 +230,9 @@ func (er *endpointConfigProvider) addStaticEndpoints(cfg *EndpointConfig) {
 }
 
 func validateEndpointConfig(cfg *EndpointConfig) error {
+	if err := cfg.DefaultClientConfig.validateCompression(); err != nil {
+		return errors.Wrapf(err, "default_client_config")
+	}
 	for i := range cfg.Endpoints {
 		ecfg := &cfg.Endpoints[i]
 		if dns.IsDynamicNode(ecfg.Address) && ecfg.Strict {
@@ -466,6 +490,11 @@ func setupEndpointSet(
 
 			globalTLSConfig = &endpointConfig.DefaultClientConfig.TLSConfig
 		}
+		// default_client_config.compression replaces the deprecated --grpc-compression
+		// flag when set (empty means keep the flag / existing globalCompression).
+		if endpointConfig.DefaultClientConfig.hasExplicitCompression() {
+			globalCompression = endpointConfig.DefaultClientConfig.Compression
+		}
 		specs := make([]*query.GRPCEndpointSpec, 0)
 		// groups and non dynamic endpoints
 		for _, ecfg := range endpointConfig.Endpoints {
@@ -523,12 +552,9 @@ func setupEndpointSet(
 			}
 			endpointDialOpts := append(dialOpts, tlsOpt)
 
-			var compression string
-			if useGlobalConfig {
-				compression = globalCompression
-			} else {
-				compression = ecfg.ClientConfig.Compression
-			}
+			// Compression is independent of TLS: a bare client_config.compression
+			// must apply even when UseGlobalTLSOpts is still true (#9211).
+			compression := resolveCompression(ecfg.ClientConfig.Compression, globalCompression)
 			if compression != "none" {
 				endpointDialOpts = append(endpointDialOpts, grpc.WithDefaultCallOptions(grpc.UseCompressor(compression)))
 			}
