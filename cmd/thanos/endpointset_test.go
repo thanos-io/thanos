@@ -106,3 +106,40 @@ func TestPerEndpointTLSConfig(t *testing.T) {
 	testutil.Equals(t, 1, tlsEnabledTrueCount)
 	testutil.Equals(t, 1, tlsEnabledFalseCount)
 }
+
+func TestResolveCompression(t *testing.T) {
+	// Bare per-endpoint compression must win over the global/default value,
+	// including when UseGlobalTLSOpts is still true (#9211 cases C/D).
+	testutil.Equals(t, "snappy", resolveCompression("snappy", "none"))
+	testutil.Equals(t, "none", resolveCompression("none", "snappy"))
+	testutil.Equals(t, "snappy", resolveCompression("", "snappy"))
+	testutil.Equals(t, "none", resolveCompression("", ""))
+	testutil.Equals(t, "none", resolveCompression("", "none"))
+}
+
+func TestValidateEndpointConfigDefaultCompression(t *testing.T) {
+	cfg := &EndpointConfig{
+		DefaultClientConfig: clientConfig{Compression: "snappy"},
+		Endpoints: []endpointSettings{
+			{Address: "store:10901", ClientConfig: clientConfig{Compression: "snappy"}},
+		},
+	}
+	testutil.Ok(t, validateEndpointConfig(cfg))
+	testutil.Equals(t, "snappy", cfg.DefaultClientConfig.Compression)
+	// Empty stays empty so hasExplicitCompression can tell unset from "none".
+	cfg.DefaultClientConfig.Compression = ""
+	testutil.Ok(t, validateEndpointConfig(cfg))
+	testutil.Equals(t, "", cfg.DefaultClientConfig.Compression)
+
+	cfg.DefaultClientConfig.Compression = "gzip"
+	err := validateEndpointConfig(cfg)
+	testutil.NotOk(t, err)
+}
+
+func TestHasExplicitCompressionIndependentOfTLS(t *testing.T) {
+	// Issue #9211 case D: compression alone must not be treated as "use global".
+	cfg := clientConfig{Compression: "snappy"}
+	testutil.Equals(t, true, cfg.UseGlobalTLSOpts())
+	testutil.Equals(t, true, cfg.hasExplicitCompression())
+	testutil.Equals(t, "snappy", resolveCompression(cfg.Compression, "none"))
+}
