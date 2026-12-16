@@ -105,10 +105,22 @@ func (q *promClientsQuerier) Select(ctx context.Context, _ bool, _ *storage.Sele
 			if len(warns) > 0 {
 				level.Warn(q.logger).Log("warnings", strings.Join(warns, ", "), "query", q)
 			}
+			// Do not drop ignored labels that the caller explicitly requires to be present
+			// (such as rule-defined labels queried by AlertingRule.QueryForStateSeries).
+			requiredLabels := make(map[model.LabelName]struct{}, len(matchers))
+			for _, mt := range matchers {
+				if !mt.Matches("") {
+					requiredLabels[model.LabelName(mt.Name)] = struct{}{}
+				}
+			}
 			matrix := make([]*model.SampleStream, 0, m.Len())
 			for _, metric := range m {
 				for _, label := range q.restoreIgnoreLabels {
-					delete(metric.Metric, model.LabelName(label))
+					ln := model.LabelName(label)
+					if _, required := requiredLabels[ln]; required {
+						continue
+					}
+					delete(metric.Metric, ln)
 				}
 
 				matrix = append(matrix, &model.SampleStream{
