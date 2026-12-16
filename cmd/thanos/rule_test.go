@@ -19,7 +19,9 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/common/model"
 	"github.com/prometheus/prometheus/model/labels"
+	prommetadata "github.com/prometheus/prometheus/model/metadata"
 	writev2 "github.com/prometheus/prometheus/prompb/io/prometheus/write/v2"
+	"github.com/prometheus/prometheus/storage"
 	"github.com/prometheus/prometheus/tsdb/agent"
 	"github.com/prometheus/prometheus/util/annotations"
 
@@ -54,7 +56,7 @@ func Test_parseFlagLabels(t *testing.T) {
 	}
 }
 
-func Test_validateTemplate(t *testing.T) {
+func Test_parseAlertQueryTemplate(t *testing.T) {
 	tData := []struct {
 		template  string
 		expectErr bool
@@ -64,6 +66,10 @@ func Test_validateTemplate(t *testing.T) {
 			expectErr: false,
 		},
 		{
+			template:  `/graph?g0.expr={{.Expr`,
+			expectErr: true,
+		},
+		{
 			template:  `/graph?g0.expr={{.Expression}}&g0.tab=1`,
 			expectErr: true,
 		},
@@ -71,47 +77,56 @@ func Test_validateTemplate(t *testing.T) {
 			template:  `another template includes {{.Expr}}`,
 			expectErr: false,
 		},
+		{
+			template:  `/monitoring/metrics-explorer;endTime={{.FiredAt.UTC.Format "2006-01-02T15:04:05Z07:00"}};startTime={{(addDuration .FiredAt "-1h").UTC.Format "2006-01-02T15:04:05Z07:00"}}?project=p&pageState={{printf "{\"xyChart\":{\"dataSets\":[{\"prometheusQuery\":%s}]}}" (toJson .RawExpr) | urlquery}}`,
+			expectErr: false,
+		},
+		{
+			template:  `{{addDuration .FiredAt "not-a-duration"}}`,
+			expectErr: true,
+		},
 	}
 	for _, td := range tData {
-		err := validateTemplate(td.template)
+		_, err := parseAlertQueryTemplate(td.template)
 		testutil.Equals(t, err != nil, td.expectErr)
 	}
 }
 
-func Test_tableLinkForExpression(t *testing.T) {
+func Test_executeAlertQueryTemplate(t *testing.T) {
+	firedAt := time.Date(2026, 12, 11, 8, 0, 0, 0, time.UTC)
 	tData := []struct {
 		template  string
 		expr      string
+		firedAt   time.Time
 		expectStr string
-		expectErr bool
 	}{
 		{
 			template:  `/graph?g0.expr={{.Expr}}&g0.tab=1`,
 			expr:      `up{app="foo"}`,
 			expectStr: `/graph?g0.expr=up%7Bapp%3D%22foo%22%7D&g0.tab=1`,
-			expectErr: false,
 		},
 		{
 			template:  `/graph?g0.expr={{.Expr}}&g0.tab=1`,
 			expr:      `up{app="foo yoo"}`,
 			expectStr: `/graph?g0.expr=up%7Bapp%3D%22foo+yoo%22%7D&g0.tab=1`,
-			expectErr: false,
-		},
-		{
-			template:  `/graph?g0.expr={{.Expression}}&g0.tab=1`,
-			expr:      "test_expr",
-			expectErr: true,
 		},
 		{
 			template:  `another template includes {{.Expr}}`,
 			expr:      "test_expr",
 			expectStr: `another template includes test_expr`,
-			expectErr: false,
+		},
+		{
+			template:  `/monitoring/metrics-explorer;endTime={{.FiredAt.UTC.Format "2006-01-02T15:04:05Z07:00"}};startTime={{(addDuration .FiredAt "-1h").UTC.Format "2006-01-02T15:04:05Z07:00"}}?project=my-project&pageState={{printf "{\"xyChart\":{\"dataSets\":[{\"prometheusQuery\":%s}]}}" (toJson .RawExpr) | urlquery}}`,
+			expr:      `up{job="foo bar"} > 0`,
+			firedAt:   firedAt,
+			expectStr: `/monitoring/metrics-explorer;endTime=2026-12-11T08:00:00Z;startTime=2026-12-11T07:00:00Z?project=my-project&pageState=%7B%22xyChart%22%3A%7B%22dataSets%22%3A%5B%7B%22prometheusQuery%22%3A%22up%7Bjob%3D%5C%22foo+bar%5C%22%7D+%5Cu003e+0%22%7D%5D%7D%7D`,
 		},
 	}
 	for _, td := range tData {
-		resStr, err := tableLinkForExpression(td.template, td.expr)
-		testutil.Equals(t, err != nil, td.expectErr)
+		tmpl, err := parseAlertQueryTemplate(td.template)
+		testutil.Ok(t, err)
+		resStr, err := executeAlertQueryTemplate(tmpl, td.expr, td.firedAt)
+		testutil.Ok(t, err)
 		testutil.Equals(t, resStr, td.expectStr)
 	}
 }
@@ -304,49 +319,148 @@ func TestOpenStatelessRuleStorage_RemoteWriteV2(t *testing.T) {
 	// duplicate hash detection in remoteStore.ApplyConfig; verify agentDB and
 	// remoteStore are closed on error so reusing dataDir succeeds without a lock error.
 	dupCfgYAML := fmt.Sprintf("remote_write:\n  - url: %s\n  - url: %s\n", srv.URL, srv.URL)
-	_, err := openStatelessRuleStorage(log.NewNopLogger(), prometheus.NewRegistry(), dataDir, []byte(dupCfgYAML), extLabels, agent.DefaultOptions())
+	_, err := openStatelessRuleStorage(log.NewNopLogger(), prometheus.NewRegistry(), dataDir, []byte(dupCfgYAML), extLabels, nil, false)
 	testutil.NotOk(t, err)
 
-	store, err := openStatelessRuleStorage(
-		log.NewNopLogger(),
-		prometheus.NewRegistry(),
-		dataDir,
-		[]byte(rwCfgYAML),
-		extLabels,
-		agent.DefaultOptions(),
-	)
-	testutil.Ok(t, err)
-	t.Cleanup(func() {
-		testutil.Ok(t, store.Close())
-	})
+	for i, tc := range []struct {
+		name                     string
+		enableMetadataWALRecords bool
+		enableTypeAndUnitLabels  bool
+		appendLabels             labels.Labels
+		appendMeta               prommetadata.Metadata
+		expLabels                labels.Labels
+		expType                  writev2.Metadata_MetricType
+		expUnit                  string
+		expHelp                  string
+	}{
+		{
+			name:                     "metadata-wal-records=false,type-and-unit-labels=false",
+			enableMetadataWALRecords: false,
+			enableTypeAndUnitLabels:  false,
+			appendLabels:             labels.FromStrings("__name__", "rule:placeholder", "__tmp_name", "rule:evaluated_total", "env", "prod"),
+			appendMeta: prommetadata.Metadata{
+				Type: model.MetricTypeCounter,
+				Unit: "requests",
+				Help: "Total evaluated requests.",
+			},
+			expLabels: labels.FromStrings("__name__", "rule:evaluated_total", "env", "prod", "replica", "0"),
+			expType:   writev2.Metadata_METRIC_TYPE_UNSPECIFIED,
+			expUnit:   "",
+			expHelp:   "",
+		},
+		{
+			name:                     "metadata-wal-records=true,type-and-unit-labels=false",
+			enableMetadataWALRecords: true,
+			enableTypeAndUnitLabels:  false,
+			appendLabels:             labels.FromStrings("__name__", "rule:placeholder", "__tmp_name", "rule:evaluated_total", "env", "prod"),
+			appendMeta: prommetadata.Metadata{
+				Type: model.MetricTypeCounter,
+				Unit: "requests",
+				Help: "Total evaluated requests.",
+			},
+			expLabels: labels.FromStrings("__name__", "rule:evaluated_total", "env", "prod", "replica", "0"),
+			expType:   writev2.Metadata_METRIC_TYPE_COUNTER,
+			expUnit:   "requests",
+			expHelp:   "Total evaluated requests.",
+		},
+		{
+			name:                     "metadata-wal-records=false,type-and-unit-labels=true",
+			enableMetadataWALRecords: false,
+			enableTypeAndUnitLabels:  true,
+			appendLabels:             labels.FromStrings("__name__", "rule:placeholder", "__tmp_name", "rule:evaluated_total", "__type__", "counter", "__unit__", "requests", "env", "prod"),
+			appendMeta: prommetadata.Metadata{
+				Help: "Total evaluated requests.",
+			},
+			expLabels: labels.FromStrings("__name__", "rule:evaluated_total", "__type__", "counter", "__unit__", "requests", "env", "prod", "replica", "0"),
+			expType:   writev2.Metadata_METRIC_TYPE_COUNTER,
+			expUnit:   "requests",
+			expHelp:   "",
+		},
+		{
+			name:                     "metadata-wal-records=true,type-and-unit-labels=true",
+			enableMetadataWALRecords: true,
+			enableTypeAndUnitLabels:  true,
+			appendLabels:             labels.FromStrings("__name__", "rule:placeholder", "__tmp_name", "rule:evaluated_total", "__type__", "counter", "__unit__", "requests", "env", "prod"),
+			appendMeta: prommetadata.Metadata{
+				Help: "Total evaluated requests.",
+			},
+			expLabels: labels.FromStrings("__name__", "rule:evaluated_total", "__type__", "counter", "__unit__", "requests", "env", "prod", "replica", "0"),
+			expType:   writev2.Metadata_METRIC_TYPE_COUNTER,
+			expUnit:   "requests",
+			expHelp:   "Total evaluated requests.",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// Drain any buffered request from previous subtest.
+			for len(reqCh) > 0 {
+				<-reqCh
+			}
 
-	var (
-		req      *writev2.Request
-		ts       = time.Now().Add(time.Second).UnixMilli()
-		deadline = time.After(3 * time.Second)
-		ticker   = time.NewTicker(50 * time.Millisecond)
-	)
-	defer ticker.Stop()
+			subDataDir := dataDir
+			if i > 0 {
+				subDataDir = t.TempDir()
+			}
+			agentOpts := agent.DefaultOptions()
+			agentOpts.EnableMetadataWALRecords = tc.enableMetadataWALRecords
+			store, err := openStatelessRuleStorage(
+				log.NewNopLogger(),
+				prometheus.NewRegistry(),
+				subDataDir,
+				[]byte(rwCfgYAML),
+				extLabels,
+				agentOpts,
+				tc.enableTypeAndUnitLabels,
+			)
+			testutil.Ok(t, err)
+			t.Cleanup(func() {
+				testutil.Ok(t, store.Close())
+			})
 
-	for req == nil {
-		app := store.Appender(t.Context())
-		_, err := app.Append(0, labels.FromStrings("__name__", "rule:placeholder", "__tmp_name", "rule:evaluated_total", "env", "prod"), ts, 42)
-		testutil.Ok(t, err)
-		testutil.Ok(t, app.Commit())
-		ts++
+			var (
+				req      *writev2.Request
+				ts       = time.Now().Add(time.Second).UnixMilli()
+				deadline = time.After(3 * time.Second)
+				ticker   = time.NewTicker(50 * time.Millisecond)
+			)
+			defer ticker.Stop()
 
-		select {
-		case req = <-reqCh:
-		case <-ticker.C:
-		case <-deadline:
-			t.Fatal("timed out waiting for remote write v2 request")
-		}
+			for req == nil {
+				app := store.AppenderV2(t.Context())
+				_, err := app.Append(
+					0,
+					tc.appendLabels,
+					0,
+					ts,
+					42,
+					nil,
+					nil,
+					storage.AOptions{
+						Metadata: tc.appendMeta,
+					},
+				)
+				testutil.Ok(t, err)
+				testutil.Ok(t, app.Commit())
+				ts++
+
+				select {
+				case req = <-reqCh:
+				case <-ticker.C:
+				case <-deadline:
+					t.Fatal("timed out waiting for remote write v2 request")
+				}
+			}
+
+			testutil.Assert(t, len(req.Timeseries) > 0, "expected at least one timeseries")
+			gotLabels, err := req.Timeseries[0].ToLabels(&labels.ScratchBuilder{}, req.Symbols)
+			testutil.Ok(t, err)
+			testutil.Equals(t, tc.expLabels, gotLabels)
+			testutil.Assert(t, len(req.Timeseries[0].Samples) > 0, "expected at least one sample")
+			testutil.Equals(t, 42.0, req.Timeseries[0].Samples[0].Value)
+			testutil.Equals(t, tc.expType, req.Timeseries[0].Metadata.Type)
+			testutil.Assert(t, int(req.Timeseries[0].Metadata.UnitRef) < len(req.Symbols), "UnitRef out of symbol table bounds")
+			testutil.Assert(t, int(req.Timeseries[0].Metadata.HelpRef) < len(req.Symbols), "HelpRef out of symbol table bounds")
+			testutil.Equals(t, tc.expUnit, req.Symbols[req.Timeseries[0].Metadata.UnitRef])
+			testutil.Equals(t, tc.expHelp, req.Symbols[req.Timeseries[0].Metadata.HelpRef])
+		})
 	}
-
-	testutil.Assert(t, len(req.Timeseries) > 0, "expected at least one timeseries")
-	gotLabels, err := req.Timeseries[0].ToLabels(&labels.ScratchBuilder{}, req.Symbols)
-	testutil.Ok(t, err)
-	testutil.Equals(t, labels.FromStrings("__name__", "rule:evaluated_total", "env", "prod", "replica", "0"), gotLabels)
-	testutil.Assert(t, len(req.Timeseries[0].Samples) > 0, "expected at least one sample")
-	testutil.Equals(t, 42.0, req.Timeseries[0].Samples[0].Value)
 }
