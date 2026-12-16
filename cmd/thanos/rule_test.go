@@ -4,17 +4,29 @@
 package main
 
 import (
+	"context"
+	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
 	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/efficientgo/core/testutil"
 	"github.com/go-kit/log"
 	"github.com/golang/snappy"
+	"github.com/oklog/run"
+	"github.com/opentracing/opentracing-go"
+	"github.com/pkg/errors"
 	"github.com/prometheus/client_golang/exp/api/remote"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/common/model"
@@ -25,7 +37,13 @@ import (
 	"github.com/prometheus/prometheus/tsdb/agent"
 	"github.com/prometheus/prometheus/util/annotations"
 
+	"github.com/thanos-io/thanos/pkg/clientconfig"
+	"github.com/thanos-io/thanos/pkg/component"
+	"github.com/thanos-io/thanos/pkg/discovery/dns"
+	"github.com/thanos-io/thanos/pkg/extprom"
 	"github.com/thanos-io/thanos/pkg/extpromql"
+	"github.com/thanos-io/thanos/pkg/promclient"
+	"github.com/thanos-io/thanos/pkg/runutil"
 )
 
 func Test_parseFlagLabels(t *testing.T) {
@@ -569,4 +587,401 @@ func TestOpenStatelessRuleStorage_RemoteWriteV2StatelessST(t *testing.T) {
 	testutil.Assert(t, len(req.Timeseries[0].Samples) > 0, "expected at least one sample")
 	testutil.Equals(t, st, req.Timeseries[0].Samples[0].StartTimestamp)
 	testutil.Equals(t, 7.0, req.Timeseries[0].Samples[0].Value)
+}
+
+func TestReloadableQueryClients(t *testing.T) {
+	logger := log.NewNopLogger()
+	provider := dns.NewProvider(logger, prometheus.NewRegistry(), dns.GolangResolverType)
+
+	newClient := func(addr string) (*clientconfig.HTTPClient, *promclient.Client) {
+		qc, err := clientconfig.NewClient(logger, clientconfig.HTTPEndpointsConfig{
+			Scheme:          "http",
+			StaticAddresses: []string{addr},
+		}, http.DefaultClient, provider.Clone())
+		testutil.Ok(t, err)
+		return qc, promclient.NewClient(qc, logger, "thanos-rule")
+	}
+
+	qc1, pc1 := newClient("127.0.0.1:19091")
+	qc2, pc2 := newClient("127.0.0.1:19092")
+
+	holder := newReloadableQueryClients(logger, 50*time.Millisecond)
+	t.Cleanup(holder.Close)
+
+	holder.Swap([]*clientconfig.HTTPClient{qc1}, []*promclient.Client{pc1})
+	qcs, pcs := holder.Get()
+	testutil.Equals(t, 1, len(qcs))
+	testutil.Equals(t, 1, len(pcs))
+	testutil.Equals(t, "http://127.0.0.1:19091/", qcs[0].Endpoints()[0].String())
+
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		for range 10 {
+			holder.Swap([]*clientconfig.HTTPClient{qc1}, []*promclient.Client{pc1})
+			holder.Swap([]*clientconfig.HTTPClient{qc2}, []*promclient.Client{pc2})
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for range 20 {
+			gotQ, gotP := holder.Get()
+			if len(gotQ) != 1 || len(gotP) != 1 {
+				t.Errorf("unexpected client count: %d / %d", len(gotQ), len(gotP))
+			}
+		}
+	}()
+	wg.Wait()
+
+	holder.Swap([]*clientconfig.HTTPClient{qc2}, []*promclient.Client{pc2})
+	qcs, _ = holder.Get()
+	testutil.Equals(t, "http://127.0.0.1:19092/", qcs[0].Endpoints()[0].String())
+}
+
+func freeLocalAddr(t *testing.T) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	testutil.Ok(t, err)
+	addr := ln.Addr().String()
+	testutil.Ok(t, ln.Close())
+	return addr
+}
+
+type capturedAlert struct {
+	Labels       map[string]string `json:"labels"`
+	Annotations  map[string]string `json:"annotations"`
+	GeneratorURL string            `json:"generatorURL"`
+}
+
+func TestRunRule_ConfigFileReload(t *testing.T) {
+	newQueryServer := func(t *testing.T, queryCount *atomic.Int64) (*httptest.Server, string) {
+		t.Helper()
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			queryCount.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			if strings.HasSuffix(r.URL.Path, "/query_range") {
+				_, _ = w.Write([]byte(`{"status":"success","data":{"resultType":"matrix","result":[]}}`))
+				return
+			}
+			now := strconv.FormatFloat(float64(time.Now().Unix()), 'f', -1, 64)
+			_, _ = w.Write([]byte(`{"status":"success","data":{"resultType":"vector","result":[{"metric":{"__name__":"up","tenant":"explicit"},"value":[` + now + `,"1"]}]}}`))
+		}))
+		t.Cleanup(srv.Close)
+		u, err := url.Parse(srv.URL)
+		testutil.Ok(t, err)
+		return srv, u.Host
+	}
+
+	newRemoteWriteServer := func(t *testing.T) (*httptest.Server, func(name string) (labels.Labels, bool)) {
+		t.Helper()
+		var (
+			mu     sync.Mutex
+			series = make(map[string]labels.Labels)
+		)
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			compressed, err := io.ReadAll(r.Body)
+			if err != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			raw, err := snappy.Decode(nil, compressed)
+			if err != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			var req writev2.Request
+			if err := req.Unmarshal(raw); err != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			var writtenSamples int
+			mu.Lock()
+			for _, ts := range req.Timeseries {
+				writtenSamples += len(ts.Samples)
+				lset, err := ts.ToLabels(&labels.ScratchBuilder{}, req.Symbols)
+				if err == nil {
+					series[lset.Get(labels.MetricName)] = lset.Copy()
+				}
+			}
+			mu.Unlock()
+			w.Header().Set("X-Prometheus-Remote-Write-Written-Samples", strconv.Itoa(writtenSamples))
+			w.Header().Set("X-Prometheus-Remote-Write-Written-Histograms", "0")
+			w.Header().Set("X-Prometheus-Remote-Write-Written-Exemplars", "0")
+			w.WriteHeader(http.StatusNoContent)
+		}))
+		t.Cleanup(srv.Close)
+		getSeries := func(name string) (labels.Labels, bool) {
+			mu.Lock()
+			defer mu.Unlock()
+			ls, ok := series[name]
+			return ls, ok
+		}
+		return srv, getSeries
+	}
+
+	newAlertmanagerServer := func(t *testing.T) (*httptest.Server, string, func(alertName string) (capturedAlert, bool)) {
+		t.Helper()
+		var (
+			mu     sync.Mutex
+			alerts = make(map[string]capturedAlert)
+		)
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/api/v2/alerts" {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			var batch []capturedAlert
+			if err := json.NewDecoder(r.Body).Decode(&batch); err != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			mu.Lock()
+			for _, a := range batch {
+				alerts[a.Labels["alertname"]] = a
+			}
+			mu.Unlock()
+			w.WriteHeader(http.StatusOK)
+		}))
+		t.Cleanup(srv.Close)
+		u, err := url.Parse(srv.URL)
+		testutil.Ok(t, err)
+		getAlert := func(alertName string) (capturedAlert, bool) {
+			mu.Lock()
+			defer mu.Unlock()
+			a, ok := alerts[alertName]
+			return a, ok
+		}
+		return srv, u.Host, getAlert
+	}
+
+	var q1Count, q2Count atomic.Int64
+	_, q1Host := newQueryServer(t, &q1Count)
+	_, q2Host := newQueryServer(t, &q2Count)
+	rw1Srv, rw1Series := newRemoteWriteServer(t)
+	rw2Srv, rw2Series := newRemoteWriteServer(t)
+	_, am1Host, am1Alert := newAlertmanagerServer(t)
+	_, am2Host, am2Alert := newAlertmanagerServer(t)
+
+	dir := t.TempDir()
+	rulesDir1 := filepath.Join(dir, "rules_v1")
+	rulesDir2 := filepath.Join(dir, "rules_v2")
+	testutil.Ok(t, os.MkdirAll(rulesDir1, 0700))
+	testutil.Ok(t, os.MkdirAll(rulesDir2, 0700))
+
+	testutil.Ok(t, os.WriteFile(filepath.Join(rulesDir1, "v1.yaml"), []byte(`groups:
+- name: group_v1
+  rules:
+  - record: rec_v1
+    expr: up
+  - alert: AlertV1
+    expr: up == 1
+`), 0600))
+	testutil.Ok(t, os.WriteFile(filepath.Join(rulesDir2, "v2.yaml"), []byte(`groups:
+- name: group_v2
+  rules:
+  - record: rec_v2
+    expr: up
+  - alert: AlertV2
+    expr: up == 1
+`), 0600))
+
+	cfgPath := filepath.Join(dir, "config.yaml")
+	writeConfig := func(extV, rulesGlob, rwURL, amHost, qHost, alertURL, alertTmpl string) {
+		cfg := fmt.Sprintf(`global:
+  evaluation_interval: 50ms
+  external_labels:
+    ext_v: %q
+    tenant: default
+    replica: "0"
+rule_files:
+  - %q
+remote_write:
+  - url: %q
+    protobuf_message: %s
+    queue_config:
+      batch_send_deadline: 50ms
+alerting:
+  alert_relabel_configs:
+    - regex: replica
+      action: labeldrop
+  alertmanagers:
+    - scheme: http
+      static_configs:
+        - targets: [%q]
+thanos:
+  alert_query_url: %q
+  alert_query_template: %q
+  query:
+    - scheme: http
+      static_configs: [%q]
+`, extV, rulesGlob, rwURL, remote.WriteV2MessageType, amHost, alertURL, alertTmpl, qHost)
+		testutil.Ok(t, os.WriteFile(cfgPath, []byte(cfg), 0600))
+	}
+
+	writeConfig("v1", filepath.Join(rulesDir1, "*.yaml"), rw1Srv.URL, am1Host, q1Host, "https://console-v1.example.com", "/v1?q={{.Expr}}")
+
+	httpAddr := freeLocalAddr(t)
+	grpcAddr := freeLocalAddr(t)
+
+	reg := prometheus.NewRegistry()
+	var g run.Group
+	reloadCh := make(chan struct{}, 1)
+	stopCh := make(chan struct{})
+	g.Add(func() error {
+		<-stopCh
+		return nil
+	}, func(error) {})
+
+	conf := ruleConfig{
+		configFile:        cfgPath,
+		dataDir:           t.TempDir(),
+		resendDelay:       50 * time.Millisecond,
+		evalInterval:      time.Minute,
+		outageTolerance:   time.Hour,
+		forGracePeriod:    10 * time.Minute,
+		ruleQueueCapacity: 1000,
+		http: httpConfig{
+			bindAddress: httpAddr,
+			gracePeriod: model.Duration(time.Second),
+		},
+		grpc: grpcConfig{
+			bindAddress:      grpcAddr,
+			gracePeriod:      time.Second,
+			maxConnectionAge: time.Minute,
+		},
+		query: queryConfig{
+			httpMethod:    http.MethodPost,
+			dnsSDResolver: string(dns.GolangResolverType),
+			dnsSDInterval: time.Second,
+			step:          time.Second,
+		},
+	}
+
+	err := runRule(
+		&g,
+		log.NewNopLogger(),
+		reg,
+		opentracing.NoopTracer{},
+		component.Rule,
+		conf,
+		reloadCh,
+		map[string]string{},
+		nil,
+		nil,
+		nil,
+		nil,
+		agent.DefaultOptions(),
+	)
+	testutil.Ok(t, err)
+
+	runDone := make(chan error, 1)
+	go func() {
+		runDone <- g.Run()
+	}()
+	t.Cleanup(func() {
+		close(stopCh)
+		<-runDone
+	})
+
+	waitUntil := func(t *testing.T, fn func() error) {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+		testutil.Ok(t, runutil.Retry(50*time.Millisecond, ctx.Done(), fn))
+	}
+
+	// Wait for initial v1 evaluation: Q1 queried, RW1 receives rec_v1{ext_v="v1"},
+	// and AM1 receives AlertV1 with Prometheus external_labels precedence and v1 generatorURL.
+	waitUntil(t, func() error {
+		if q1Count.Load() == 0 {
+			return errors.New("waiting for Q1 query")
+		}
+		ls, ok := rw1Series("rec_v1")
+		if !ok {
+			return errors.New("waiting for rec_v1 on RW1")
+		}
+		if ls.Get("ext_v") != "v1" {
+			return errors.Errorf("want rec_v1 ext_v=v1, got %s", ls.String())
+		}
+		alrt, ok := am1Alert("AlertV1")
+		if !ok {
+			return errors.New("waiting for AlertV1 on AM1")
+		}
+		if alrt.Labels["ext_v"] != "v1" {
+			return errors.Errorf("want AlertV1 ext_v=v1, got %v", alrt.Labels)
+		}
+		// Prometheus notifier preserves alert's existing label instead of overwriting with external_labels.
+		if alrt.Labels["tenant"] != "explicit" {
+			return errors.Errorf("want AlertV1 tenant=explicit, got %v", alrt.Labels)
+		}
+		if _, hasReplica := alrt.Labels["replica"]; hasReplica {
+			return errors.Errorf("expected alert_relabel_configs to drop replica, got %v", alrt.Labels)
+		}
+		if !strings.HasPrefix(alrt.GeneratorURL, "https://console-v1.example.com/v1?q=") {
+			return errors.Errorf("unexpected v1 generatorURL: %q", alrt.GeneratorURL)
+		}
+		return nil
+	})
+
+	postReload := func(t *testing.T) *http.Response {
+		t.Helper()
+		resp, err := http.Post("http://"+httpAddr+"/-/reload", "", nil)
+		testutil.Ok(t, err)
+		t.Cleanup(func() { _ = resp.Body.Close() })
+		return resp
+	}
+
+	// Invalid reload with unsupported Prometheus section fails atomically and sets reload gauge to 0.
+	testutil.Ok(t, os.WriteFile(cfgPath, []byte("scrape_configs: []\n"), 0600))
+	resp := postReload(t)
+	testutil.Equals(t, http.StatusInternalServerError, resp.StatusCode)
+	testutil.Equals(t, map[string]float64{"thanos_rule_config_last_reload_successful{}": 0}, extprom.CurrentGaugeValuesFor(t, reg, "thanos_rule_config_last_reload_successful"))
+
+	// Attempting to disable remote_write (stateless -> TSDB mode switch) on reload is rejected.
+	testutil.Ok(t, os.WriteFile(cfgPath, []byte(fmt.Sprintf("thanos:\n  query:\n    - static_configs: [%q]\n", q1Host)), 0600))
+	resp = postReload(t)
+	testutil.Equals(t, http.StatusInternalServerError, resp.StatusCode)
+
+	// Verify Q1 is still actively queried after rejected reloads.
+	q1Before := q1Count.Load()
+	waitUntil(t, func() error {
+		if q1Count.Load() <= q1Before {
+			return errors.New("waiting for Q1 to keep evaluating after rejected reloads")
+		}
+		return nil
+	})
+
+	// Valid reload switches Q2, RW2, AM2, external_labels, alert_query_url/template, and rule_files live.
+	writeConfig("v2", filepath.Join(rulesDir2, "*.yaml"), rw2Srv.URL, am2Host, q2Host, "https://console-v2.example.com", "/v2?q={{.Expr}}")
+	resp = postReload(t)
+	testutil.Equals(t, http.StatusOK, resp.StatusCode)
+	testutil.Equals(t, map[string]float64{"thanos_rule_config_last_reload_successful{}": 1}, extprom.CurrentGaugeValuesFor(t, reg, "thanos_rule_config_last_reload_successful"))
+
+	waitUntil(t, func() error {
+		if q2Count.Load() == 0 {
+			return errors.New("waiting for Q2 query")
+		}
+		ls, ok := rw2Series("rec_v2")
+		if !ok {
+			return errors.New("waiting for rec_v2 on RW2")
+		}
+		if ls.Get("ext_v") != "v2" {
+			return errors.Errorf("want rec_v2 ext_v=v2, got %s", ls.String())
+		}
+		alrt, ok := am2Alert("AlertV2")
+		if !ok {
+			return errors.New("waiting for AlertV2 on AM2")
+		}
+		if alrt.Labels["ext_v"] != "v2" {
+			return errors.Errorf("want AlertV2 ext_v=v2, got %v", alrt.Labels)
+		}
+		if alrt.Labels["tenant"] != "explicit" {
+			return errors.Errorf("want AlertV2 tenant=explicit, got %v", alrt.Labels)
+		}
+		if !strings.HasPrefix(alrt.GeneratorURL, "https://console-v2.example.com/v2?q=") {
+			return errors.Errorf("unexpected v2 generatorURL: %q", alrt.GeneratorURL)
+		}
+		return nil
+	})
 }

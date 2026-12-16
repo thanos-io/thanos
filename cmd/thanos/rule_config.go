@@ -9,15 +9,19 @@ import (
 	"os"
 	"path/filepath"
 	texttemplate "text/template"
+	"time"
 
+	extflag "github.com/efficientgo/tools/extkingpin"
 	"github.com/pkg/errors"
 	promcommonconfig "github.com/prometheus/common/config"
 	"github.com/prometheus/prometheus/config"
+	"github.com/prometheus/prometheus/discovery"
 	// Register lightweight Prometheus service discovery plugins for alerting.alertmanagers.
 	_ "github.com/prometheus/prometheus/discovery/dns"
 	_ "github.com/prometheus/prometheus/discovery/file"
 	_ "github.com/prometheus/prometheus/discovery/http"
 	_ "github.com/prometheus/prometheus/discovery/kubernetes"
+	"github.com/prometheus/prometheus/model/labels"
 	"gopkg.in/yaml.v2"
 	yamlv3 "gopkg.in/yaml.v3"
 
@@ -239,4 +243,170 @@ func setQueryConfigsDirectory(cfgs []clientconfig.Config, dir string) {
 		}
 		hc.HTTPHeaders.SetDirectory(dir)
 	}
+}
+
+func pathOrContentConfigured(p *extflag.PathOrContent, loaded []byte) (bool, error) {
+	if len(loaded) > 0 {
+		return true, nil
+	}
+	if p == nil {
+		return false, nil
+	}
+	if p.Path() != "" {
+		return true, nil
+	}
+	content, err := p.Content()
+	if err != nil {
+		return false, err
+	}
+	return len(content) > 0, nil
+}
+
+// validateRuleConfigFlags verifies mutual exclusivity between --config-file and
+// legacy per-subsystem flags. When parsed is non-nil, conditional conflicts with
+// fields defined inside the config file are checked as well.
+func validateRuleConfigFlags(conf ruleConfig, parsed *ruleFileConfig) error {
+	rwSet, err := pathOrContentConfigured(conf.rwConfig, nil)
+	if err != nil {
+		return err
+	}
+	if rwSet {
+		return errors.New("--remote-write.config* cannot be used with --config-file; configure remote_write inside --config-file")
+	}
+
+	amCfgSet, err := pathOrContentConfigured(conf.alertmgr.configPath, conf.alertmgrsConfigYAML)
+	if err != nil {
+		return err
+	}
+	if amCfgSet || len(conf.alertmgr.alertmgrURLs) > 0 {
+		return errors.New("--alertmanagers.url and --alertmanagers.config* cannot be used with --config-file; configure alerting.alertmanagers inside --config-file")
+	}
+	if conf.alertmgr.alertmgrsTimeoutSet {
+		return errors.New("--alertmanagers.send-timeout cannot be used with --config-file; configure alerting.alertmanagers[].timeout inside --config-file")
+	}
+	if conf.alertmgr.alertmgrsDNSSDIntervalSet {
+		return errors.New("--alertmanagers.sd-dns-interval cannot be used with --config-file; configure refresh_interval on dns_sd_configs inside --config-file")
+	}
+
+	relabelSet, err := pathOrContentConfigured(conf.alertmgr.alertRelabelConfigPath, conf.alertRelabelConfigYAML)
+	if err != nil {
+		return err
+	}
+	if relabelSet {
+		return errors.New("--alert.relabel-config* cannot be used with --config-file; configure alerting.alert_relabel_configs inside --config-file")
+	}
+	if len(conf.alertmgr.alertExcludeLabels) > 0 {
+		return errors.New("--alert.label-drop cannot be used with --config-file; configure alerting.alert_relabel_configs inside --config-file")
+	}
+
+	if parsed == nil {
+		return nil
+	}
+
+	queryCfgSet, err := pathOrContentConfigured(conf.query.configPath, conf.queryConfigYAML)
+	if err != nil {
+		return err
+	}
+	hasCLIQuery := len(conf.query.sdFiles) > 0 || len(conf.query.addrs) > 0 || queryCfgSet || len(conf.grpcQueryEndpoints) > 0
+	if parsed.HasThanosQuery && hasCLIQuery {
+		return errors.New("--query/--query.sd-files/--query.config*/--grpc-query-endpoint and thanos.query in --config-file cannot be defined at the same time")
+	}
+	if !parsed.HasThanosQuery && !hasCLIQuery {
+		return errors.New("no query configuration parameter was given")
+	}
+	if parsed.Thanos.AlertQueryURL != nil && conf.alertmgr.alertQueryURLSet {
+		return errors.New("--alert.query-url and thanos.alert_query_url in --config-file cannot be defined at the same time")
+	}
+	if parsed.Thanos.AlertQueryTemplate != nil && conf.alertmgr.alertSourceTemplateSet {
+		return errors.New("--alert.query-template and thanos.alert_query_template in --config-file cannot be defined at the same time")
+	}
+	if parsed.HasGlobalExternalLabels && (conf.labelsSet || !conf.lset.IsEmpty()) {
+		return errors.New("--label and global.external_labels in --config-file cannot be defined at the same time")
+	}
+	if parsed.HasGlobalEvaluationInterval && conf.evalIntervalSet {
+		return errors.New("--eval-interval and global.evaluation_interval in --config-file cannot be defined at the same time")
+	}
+	if parsed.HasGlobalRuleQueryOffset && conf.queryOffsetSet {
+		return errors.New("--rule-query-offset and global.rule_query_offset in --config-file cannot be defined at the same time")
+	}
+	if parsed.HasRuleFiles && conf.ruleFilesSet {
+		return errors.New("--rule-file and rule_files in --config-file cannot be defined at the same time")
+	}
+	return nil
+}
+
+type resolvedRuleSettings struct {
+	extLabels          labels.Labels
+	evalInterval       time.Duration
+	queryOffset        time.Duration
+	ruleFiles          []string
+	alertQueryURL      *url.URL
+	alertQueryTemplate *texttemplate.Template
+	queryConfigs       []clientconfig.Config
+}
+
+// resolveRuleFileSettings combines parsed --config-file settings with CLI fallbacks
+// and writes the effective external labels back onto parsed.PromConfig so downstream
+// Prometheus components (remote write and notifier) receive consistent labels.
+func resolveRuleFileSettings(conf ruleConfig, parsed *ruleFileConfig, defaultAlertQueryTmpl *texttemplate.Template) resolvedRuleSettings {
+	extLabels := parsed.PromConfig.GlobalConfig.ExternalLabels.Copy()
+	if !parsed.HasGlobalExternalLabels && !conf.lset.IsEmpty() {
+		extLabels = conf.lset.Copy()
+		parsed.PromConfig.GlobalConfig.ExternalLabels = extLabels
+	}
+
+	evalInterval := conf.evalInterval
+	if parsed.HasGlobalEvaluationInterval {
+		evalInterval = time.Duration(parsed.PromConfig.GlobalConfig.EvaluationInterval)
+	}
+	if evalInterval <= 0 {
+		evalInterval = time.Minute
+	}
+
+	queryOffset := conf.queryOffset
+	if parsed.HasGlobalRuleQueryOffset {
+		queryOffset = time.Duration(parsed.PromConfig.GlobalConfig.RuleQueryOffset)
+	}
+
+	ruleFiles := conf.ruleFiles
+	if parsed.HasRuleFiles {
+		ruleFiles = parsed.PromConfig.RuleFiles
+	}
+
+	alertQueryURL := conf.alertQueryURL
+	if alertQueryURL == nil {
+		alertQueryURL = &url.URL{}
+	}
+	if parsed.AlertQueryURL != nil {
+		alertQueryURL = parsed.AlertQueryURL
+	}
+
+	alertQueryTmpl := defaultAlertQueryTmpl
+	if parsed.AlertQueryTemplate != nil {
+		alertQueryTmpl = parsed.AlertQueryTemplate
+	}
+
+	var queryConfigs []clientconfig.Config
+	if parsed.HasThanosQuery {
+		queryConfigs = parsed.Thanos.Query
+	}
+
+	return resolvedRuleSettings{
+		extLabels:          extLabels,
+		evalInterval:       evalInterval,
+		queryOffset:        queryOffset,
+		ruleFiles:          ruleFiles,
+		alertQueryURL:      alertQueryURL,
+		alertQueryTemplate: alertQueryTmpl,
+		queryConfigs:       queryConfigs,
+	}
+}
+
+func alertmanagerDiscoveryConfigs(promCfg *config.Config) map[string]discovery.Configs {
+	amMap := promCfg.AlertingConfig.AlertmanagerConfigs.ToMap()
+	res := make(map[string]discovery.Configs, len(amMap))
+	for k, v := range amMap {
+		res[k] = v.ServiceDiscoveryConfigs
+	}
+	return res
 }

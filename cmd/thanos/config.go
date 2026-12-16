@@ -299,14 +299,18 @@ func (qc *queryConfig) registerFlag(cmd extkingpin.FlagClause) *queryConfig {
 }
 
 type alertMgrConfig struct {
-	configPath             *extflag.PathOrContent
-	alertmgrURLs           []string
-	alertmgrsTimeout       time.Duration
-	alertmgrsDNSSDInterval time.Duration
-	alertExcludeLabels     []string
-	alertQueryURL          *string
-	alertRelabelConfigPath *extflag.PathOrContent
-	alertSourceTemplate    *string
+	configPath                *extflag.PathOrContent
+	alertmgrURLs              []string
+	alertmgrsTimeout          time.Duration
+	alertmgrsTimeoutSet       bool
+	alertmgrsDNSSDInterval    time.Duration
+	alertmgrsDNSSDIntervalSet bool
+	alertExcludeLabels        []string
+	alertQueryURL             *string
+	alertQueryURLSet          bool
+	alertRelabelConfigPath    *extflag.PathOrContent
+	alertSourceTemplate       *string
+	alertSourceTemplateSet    bool
 }
 
 func (ac *alertMgrConfig) registerFlag(cmd extflag.FlagClause) *alertMgrConfig {
@@ -314,14 +318,22 @@ func (ac *alertMgrConfig) registerFlag(cmd extflag.FlagClause) *alertMgrConfig {
 	cmd.Flag("alertmanagers.url", "Alertmanager replica URLs to push firing alerts. Ruler claims success if push to at least one alertmanager from discovered succeeds. The scheme should not be empty e.g `http` might be used. The scheme may be prefixed with 'dns+' or 'dnssrv+' to detect Alertmanager IPs through respective DNS lookups. The port defaults to 9093 or the SRV record's value. The URL path is used as a prefix for the regular Alertmanager API path.").
 		StringsVar(&ac.alertmgrURLs)
 	cmd.Flag("alertmanagers.send-timeout", "Timeout for sending alerts to Alertmanager").Default("10s").
+		IsSetByUser(&ac.alertmgrsTimeoutSet).
 		DurationVar(&ac.alertmgrsTimeout)
 	cmd.Flag("alertmanagers.sd-dns-interval", "Interval between DNS resolutions of Alertmanager hosts.").
-		Default("30s").DurationVar(&ac.alertmgrsDNSSDInterval)
-	ac.alertQueryURL = cmd.Flag("alert.query-url", "The external Thanos Query URL that would be set in all alerts 'Source' field").String()
+		Default("30s").
+		IsSetByUser(&ac.alertmgrsDNSSDIntervalSet).
+		DurationVar(&ac.alertmgrsDNSSDInterval)
+	ac.alertQueryURL = cmd.Flag("alert.query-url", "The external Thanos Query URL that would be set in all alerts 'Source' field").
+		IsSetByUser(&ac.alertQueryURLSet).
+		String()
 	cmd.Flag("alert.label-drop", "Labels by name to drop before sending to alertmanager. This allows alert to be deduplicated on replica label (repeated). Similar Prometheus alert relabelling").
 		StringsVar(&ac.alertExcludeLabels)
 	ac.alertRelabelConfigPath = extflag.RegisterPathOrContent(cmd, "alert.relabel-config", "YAML file that contains alert relabelling configuration.", extflag.WithEnvSubstitution())
-	ac.alertSourceTemplate = cmd.Flag("alert.query-template", "Template to use in alerts source field. Available fields: {{.Expr}} (URL-escaped expression), {{.RawExpr}} (unescaped expression), {{.FiredAt}} (alert firing time). Template functions include urlquery, toJson, and addDuration.").Default("/graph?g0.expr={{.Expr}}&g0.tab=1").String()
+	ac.alertSourceTemplate = cmd.Flag("alert.query-template", "Template to use in alerts source field. Available fields: {{.Expr}} (URL-escaped expression), {{.RawExpr}} (unescaped expression), {{.FiredAt}} (alert firing time). Template functions include urlquery, toJson, and addDuration.").
+		Default("/graph?g0.expr={{.Expr}}&g0.tab=1").
+		IsSetByUser(&ac.alertSourceTemplateSet).
+		String()
 
 	return ac
 }

@@ -495,6 +495,14 @@ Flags:
       --[no-]tsdb.wal-compression
                                  Compress the tsdb WAL.
       --data-dir="data/"         data directory
+      --config-file=""           Path to YAML configuration file for rule
+                                 evaluation, remote write, alerting,
+                                 and query endpoints. Uses the Prometheus
+                                 configuration schema (global, rule_files,
+                                 remote_write, alerting) with an optional
+                                 top-level thanos block (query, alert_query_url,
+                                 alert_query_template). Reloaded on SIGHUP and
+                                 HTTP POST /-/reload.
       --rule-file=rules/ ...     Rule files that should be used by rule
                                  manager. Can be in glob format (repeated).
                                  Note that rules are not automatically detected,
@@ -599,6 +607,55 @@ Flags:
 ```
 
 ## Configuration
+
+### Unified Configuration File (`--config-file`)
+
+Instead of passing separate per-subsystem flags, `thanos rule` can be configured with a single Prometheus-compatible YAML file via `--config-file` that is reloaded live on `SIGHUP` and `POST /-/reload`.
+
+Supported top-level sections:
+
+* `global`: `evaluation_interval`, `rule_query_offset`, `external_labels`, and `metric_name_validation_scheme`.
+* `rule_files`: rule file glob patterns, resolved relative to the config file directory.
+* `remote_write`: standard Prometheus `remote_write` configurations. Configuring `remote_write` enables stateless mode; switching between stateless mode and local TSDB mode requires a restart.
+* `alerting`: standard Prometheus `alerting` (`alertmanagers` and `alert_relabel_configs`), evaluated using Prometheus's notifier and service discovery manager. Supported Alertmanager service discovery mechanisms are `static_configs`, `dns_sd_configs`, `file_sd_configs`, `http_sd_configs`, and `kubernetes_sd_configs`.
+* `thanos` (optional): Thanos-specific settings:
+  * `query`: list of query endpoint configurations (same schema as `--query.config-file`, reloadable for HTTP endpoints).
+  * `alert_query_url`: external query URL prefix for alert `GeneratorURL` links.
+  * `alert_query_template`: Go template appended to `alert_query_url` for alert `GeneratorURL` links.
+
+Unsupported Prometheus sections (`scrape_configs`, `scrape_config_files`, `remote_read`, `otlp`, `storage`, `tracing`, `runtime`) are rejected explicitly on startup and reload.
+
+When `--config-file` is set, `--remote-write.config*`, `--alertmanagers.*`, `--alert.relabel-config*`, and `--alert.label-drop` cannot be used. Plain Prometheus config files without a `thanos:` block can still use CLI flags such as `--query`, `--label`, `--rule-file`, `--eval-interval`, `--rule-query-offset`, `--alert.query-url`, and `--alert.query-template` as long as the corresponding field is not also set in `--config-file`.
+
+```yaml
+global:
+  evaluation_interval: 30s
+  rule_query_offset: 10s
+  external_labels:
+    cluster: prod-1
+    replica: "0"
+
+rule_files:
+  - /etc/rules/*.yaml
+
+remote_write:
+  - url: http://thanos-receive:19291/api/v1/receive
+    protobuf_message: io.prometheus.write.v2.Request
+
+alerting:
+  alert_relabel_configs:
+    - regex: replica
+      action: labeldrop
+  alertmanagers:
+    - static_configs:
+        - targets: ["alertmanager:9093"]
+
+thanos:
+  alert_query_url: https://querier.example.com
+  alert_query_template: /graph?g0.expr={{.Expr}}&g0.tab=1
+  query:
+    - static_configs: ["thanos-query:9090"]
+```
 
 ### Alertmanager
 

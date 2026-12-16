@@ -4,6 +4,7 @@
 package main
 
 import (
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -306,4 +307,185 @@ alerting:
 			testutil.Assert(t, strings.Contains(err.Error(), tc.wantErrMatch), "expected error containing %q, got %q", tc.wantErrMatch, err.Error())
 		})
 	}
+}
+
+func TestValidateRuleConfigFlags(t *testing.T) {
+	parsedFull, err := parseRuleFileConfig([]byte(`
+global:
+  evaluation_interval: 30s
+  rule_query_offset: 5s
+  external_labels:
+    cluster: prod
+rule_files:
+  - /etc/rules/*.yaml
+thanos:
+  query:
+    - static_configs: ["127.0.0.1:9090"]
+  alert_query_url: https://console.example.com
+  alert_query_template: /q={{.Expr}}
+`), "", nil)
+	testutil.Ok(t, err)
+
+	parsedPlainProm, err := parseRuleFileConfig([]byte(`
+alerting:
+  alertmanagers:
+    - static_configs:
+        - targets: ["127.0.0.1:9093"]
+`), "", nil)
+	testutil.Ok(t, err)
+
+	for _, tc := range []struct {
+		name         string
+		conf         ruleConfig
+		parsed       *ruleFileConfig
+		wantErrMatch string
+	}{
+		{
+			name:   "valid full config file with untouched CLI defaults",
+			conf:   ruleConfig{configFile: "config.yaml", ruleFiles: []string{"rules/"}, evalInterval: time.Minute},
+			parsed: parsedFull,
+		},
+		{
+			name: "valid plain prometheus config with CLI query, labels, rules, eval-interval, query-offset, alert-url",
+			conf: ruleConfig{
+				configFile:      "config.yaml",
+				query:           queryConfig{addrs: []string{"127.0.0.1:9090"}},
+				lset:            labels.FromStrings("replica", "0"),
+				labelsSet:       true,
+				ruleFiles:       []string{"/etc/rules/*.yaml"},
+				ruleFilesSet:    true,
+				evalInterval:    15 * time.Second,
+				evalIntervalSet: true,
+				queryOffset:     5 * time.Second,
+				queryOffsetSet:  true,
+				alertmgr: alertMgrConfig{
+					alertQueryURLSet:       true,
+					alertSourceTemplateSet: true,
+				},
+			},
+			parsed: parsedPlainProm,
+		},
+		{
+			name:         "reject missing query in both config file and CLI",
+			conf:         ruleConfig{configFile: "config.yaml"},
+			parsed:       parsedPlainProm,
+			wantErrMatch: "no query configuration parameter was given",
+		},
+		{
+			name:         "reject --alertmanagers.url with --config-file",
+			conf:         ruleConfig{configFile: "config.yaml", alertmgr: alertMgrConfig{alertmgrURLs: []string{"http://am:9093"}}},
+			parsed:       parsedFull,
+			wantErrMatch: "--alertmanagers.url",
+		},
+		{
+			name:         "reject --alertmanagers.config* with --config-file",
+			conf:         ruleConfig{configFile: "config.yaml", alertmgrsConfigYAML: []byte("alertmanagers: []")},
+			parsed:       parsedFull,
+			wantErrMatch: "--alertmanagers.config*",
+		},
+		{
+			name:         "reject --alertmanagers.send-timeout with --config-file",
+			conf:         ruleConfig{configFile: "config.yaml", alertmgr: alertMgrConfig{alertmgrsTimeoutSet: true}},
+			parsed:       parsedFull,
+			wantErrMatch: "--alertmanagers.send-timeout",
+		},
+		{
+			name:         "reject --alertmanagers.sd-dns-interval with --config-file",
+			conf:         ruleConfig{configFile: "config.yaml", alertmgr: alertMgrConfig{alertmgrsDNSSDIntervalSet: true}},
+			parsed:       parsedFull,
+			wantErrMatch: "--alertmanagers.sd-dns-interval",
+		},
+		{
+			name:         "reject --alert.relabel-config* with --config-file",
+			conf:         ruleConfig{configFile: "config.yaml", alertRelabelConfigYAML: []byte("- action: keep")},
+			parsed:       parsedFull,
+			wantErrMatch: "--alert.relabel-config*",
+		},
+		{
+			name:         "reject --alert.label-drop with --config-file",
+			conf:         ruleConfig{configFile: "config.yaml", alertmgr: alertMgrConfig{alertExcludeLabels: []string{"replica"}}},
+			parsed:       parsedFull,
+			wantErrMatch: "--alert.label-drop",
+		},
+		{
+			name:         "reject --query with thanos.query",
+			conf:         ruleConfig{configFile: "config.yaml", query: queryConfig{addrs: []string{"127.0.0.1:9090"}}},
+			parsed:       parsedFull,
+			wantErrMatch: "thanos.query",
+		},
+		{
+			name:         "reject --alert.query-url with thanos.alert_query_url",
+			conf:         ruleConfig{configFile: "config.yaml", alertmgr: alertMgrConfig{alertQueryURLSet: true}},
+			parsed:       parsedFull,
+			wantErrMatch: "thanos.alert_query_url",
+		},
+		{
+			name:         "reject --alert.query-template with thanos.alert_query_template",
+			conf:         ruleConfig{configFile: "config.yaml", alertmgr: alertMgrConfig{alertSourceTemplateSet: true}},
+			parsed:       parsedFull,
+			wantErrMatch: "thanos.alert_query_template",
+		},
+		{
+			name:         "reject --label with global.external_labels",
+			conf:         ruleConfig{configFile: "config.yaml", lset: labels.FromStrings("a", "b"), labelsSet: true},
+			parsed:       parsedFull,
+			wantErrMatch: "global.external_labels",
+		},
+		{
+			name:         "reject --eval-interval with global.evaluation_interval",
+			conf:         ruleConfig{configFile: "config.yaml", evalIntervalSet: true},
+			parsed:       parsedFull,
+			wantErrMatch: "global.evaluation_interval",
+		},
+		{
+			name:         "reject --rule-query-offset with global.rule_query_offset",
+			conf:         ruleConfig{configFile: "config.yaml", queryOffsetSet: true},
+			parsed:       parsedFull,
+			wantErrMatch: "global.rule_query_offset",
+		},
+		{
+			name:         "reject --rule-file with rule_files",
+			conf:         ruleConfig{configFile: "config.yaml", ruleFilesSet: true},
+			parsed:       parsedFull,
+			wantErrMatch: "rule_files",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := validateRuleConfigFlags(tc.conf, tc.parsed)
+			if tc.wantErrMatch == "" {
+				testutil.Ok(t, err)
+				return
+			}
+			testutil.NotOk(t, err)
+			testutil.Assert(t, strings.Contains(err.Error(), tc.wantErrMatch), "expected error containing %q, got %q", tc.wantErrMatch, err.Error())
+		})
+	}
+}
+
+func TestResolveRuleFileSettings(t *testing.T) {
+	defaultTmpl, err := parseAlertQueryTemplate("/graph?g0.expr={{.Expr}}&g0.tab=1")
+	testutil.Ok(t, err)
+	cliURL, err := url.Parse("https://cli.example.com")
+	testutil.Ok(t, err)
+
+	parsedPlain, err := parseRuleFileConfig([]byte("alerting: {}\n"), "", nil)
+	testutil.Ok(t, err)
+
+	conf := ruleConfig{
+		lset:          labels.FromStrings("replica", "0"),
+		evalInterval:  15 * time.Second,
+		queryOffset:   5 * time.Second,
+		ruleFiles:     []string{"/cli/rules/*.yaml"},
+		alertQueryURL: cliURL,
+	}
+
+	resolved := resolveRuleFileSettings(conf, parsedPlain, defaultTmpl)
+	testutil.Equals(t, labels.FromStrings("replica", "0"), resolved.extLabels)
+	testutil.Equals(t, labels.FromStrings("replica", "0"), parsedPlain.PromConfig.GlobalConfig.ExternalLabels)
+	testutil.Equals(t, 15*time.Second, resolved.evalInterval)
+	testutil.Equals(t, 5*time.Second, resolved.queryOffset)
+	testutil.Equals(t, []string{"/cli/rules/*.yaml"}, resolved.ruleFiles)
+	testutil.Equals(t, "https://cli.example.com", resolved.alertQueryURL.String())
+	testutil.Equals(t, defaultTmpl, resolved.alertQueryTemplate)
+	testutil.Equals(t, 0, len(resolved.queryConfigs))
 }
