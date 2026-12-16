@@ -1148,11 +1148,14 @@ func reloadRules(logger log.Logger,
 
 var alertQueryTemplateFuncs = texttemplate.FuncMap{
 	"toJson": func(v any) (string, error) {
-		b, err := json.Marshal(v)
-		if err != nil {
+		// Avoid json.Marshal HTML-escaping <, >, and & as \u003c/\u003e/\u0026 in PromQL URL templates.
+		var buf bytes.Buffer
+		enc := json.NewEncoder(&buf)
+		enc.SetEscapeHTML(false)
+		if err := enc.Encode(v); err != nil {
 			return "", err
 		}
-		return string(b), nil
+		return strings.TrimSuffix(buf.String(), "\n"), nil
 	},
 	"addDuration": func(t time.Time, d string) (time.Time, error) {
 		dur, err := time.ParseDuration(d)
