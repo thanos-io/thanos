@@ -122,6 +122,7 @@ type ruleConfig struct {
 
 const (
 	metadataWALRecordsFeature = "metadata-wal-records"
+	stStorageFeature          = "st-storage"
 	typeAndUnitLabelsFeature  = "type-and-unit-labels"
 )
 
@@ -180,7 +181,7 @@ func registerRule(app *extkingpin.App) {
 		PlaceHolder("<endpoint>").StringsVar(&conf.grpcQueryEndpoints)
 
 	cmd.Flag("query.enable-x-functions", "Whether to enable extended rate functions (xrate, xincrease and xdelta). Only has effect when used with Thanos engine.").Default("false").BoolVar(&conf.extendedFunctionsEnabled)
-	cmd.Flag("enable-feature", "Comma separated feature names to enable. Valid options for now: promql-experimental-functions (enables promql experimental functions for ruler), metadata-wal-records (enables metadata WAL records in stateless ruler for Remote Write 2.0), type-and-unit-labels (enables metric type and unit labels __type__ and __unit__ in ruler)").Default("").StringsVar(&conf.EnableFeatures)
+	cmd.Flag("enable-feature", "Comma separated feature names to enable. Valid options for now: promql-experimental-functions (enables promql experimental functions for ruler), metadata-wal-records (enables metadata WAL records in stateless ruler for Remote Write 2.0), st-storage (enables start timestamp WAL storage in stateless ruler for Remote Write 2.0 stateless-st mode), type-and-unit-labels (enables metric type and unit labels __type__ and __unit__ in ruler)").Default("").StringsVar(&conf.EnableFeatures)
 
 	cmd.Flag("tsdb.enable-native-histograms",
 		"(Deprecated) Enables the ingestion of native histograms. This flag is a no-op now and will be removed in the future. Native histogram ingestion is always enabled.").
@@ -227,6 +228,7 @@ func registerRule(app *extkingpin.App) {
 			WALCompression:           compressutil.ParseCompressionType(*walCompression, compression.Snappy),
 			NoLockfile:               *noLockFile,
 			EnableMetadataWALRecords: hasFeature(conf.EnableFeatures, metadataWALRecordsFeature),
+			EnableSTStorage:          hasFeature(conf.EnableFeatures, stStorageFeature),
 		}
 
 		// Parse and check query configuration.
@@ -497,6 +499,7 @@ func runRule(
 	}
 
 	enableMetadataWALRecords := hasFeature(conf.EnableFeatures, metadataWALRecordsFeature)
+	enableSTStorage := hasFeature(conf.EnableFeatures, stStorageFeature)
 	enableTypeAndUnitLabels := hasFeature(conf.EnableFeatures, typeAndUnitLabelsFeature)
 
 	if len(rwCfgYAML) > 0 {
@@ -616,6 +619,13 @@ func runRule(
 				level.Info(logger).Log("msg", "Metadata WAL records enabled.", "option", metadataWALRecordsFeature)
 			} else {
 				level.Warn(logger).Log("msg", "Metadata WAL records feature has no effect without --remote-write.config* (stateless mode).", "option", metadataWALRecordsFeature)
+			}
+		}
+		if enableSTStorage {
+			if len(rwCfgYAML) > 0 {
+				level.Info(logger).Log("msg", "Start timestamp WAL storage enabled.", "option", stStorageFeature)
+			} else {
+				level.Warn(logger).Log("msg", "Start timestamp WAL storage feature has no effect without --remote-write.config* (stateless mode).", "option", stStorageFeature)
 			}
 		}
 		if enableTypeAndUnitLabels {
@@ -1274,7 +1284,7 @@ func openStatelessRuleStorage(
 	// flushDeadline is set to 1m, but it is for metadata watcher only so not used here.
 	remoteStore := remote.NewStorage(slogger, reg, func() (int64, error) {
 		return 0, nil
-	}, dataDir, 1*time.Minute, &readyScrapeManager{}, enableTypeAndUnitLabels, agentOpts.EnableMetadataWALRecords, false, false)
+	}, dataDir, 1*time.Minute, &readyScrapeManager{}, enableTypeAndUnitLabels, agentOpts.EnableMetadataWALRecords, agentOpts.EnableSTStorage, false)
 
 	// Open the agent WAL before applying remote storage config so that the initial
 	// WAL segment exists when QueueManager starts its WAL watcher.
