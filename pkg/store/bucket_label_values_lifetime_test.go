@@ -25,10 +25,8 @@ import (
 	"github.com/thanos-io/thanos/pkg/store/storepb"
 )
 
-// TestBucketStore_LabelValues_ResponseOutlivesBlock checks that the values returned by
-// BucketStore.LabelValues stay valid after the block they came from has been removed
-// from the store. The response is marshalled by gRPC after the handler returns, so it
-// must not reference the block's index-header, which is unmapped when the block is closed.
+// TestBucketStore_LabelValues_ResponseOutlivesBlock checks that a LabelValues response
+// stays valid after its block is removed and its index-header unmapped.
 func TestBucketStore_LabelValues_ResponseOutlivesBlock(t *testing.T) {
 	for _, lazy := range []bool{false, true} {
 		t.Run(fmt.Sprintf("lazyIndexReaderEnabled=%v", lazy), func(t *testing.T) {
@@ -73,7 +71,7 @@ func testLabelValuesResponseOutlivesBlock(t *testing.T, lazyIndexReaderEnabled b
 	testutil.Ok(t, store.SyncBlocks(ctx))
 	testutil.Equals(t, 1, len(store.blocks))
 
-	// No series matchers, so the values are read from the index-header.
+	// No series matchers: values come from the index-header.
 	resp, err := store.LabelValues(ctx, &storepb.LabelValuesRequest{
 		Label: labelName,
 		Start: math.MinInt64,
@@ -87,23 +85,19 @@ func testLabelValuesResponseOutlivesBlock(t *testing.T, lazyIndexReaderEnabled b
 		expected = append(expected, strings.Clone(v))
 	}
 
-	// Where /proc/self/maps is available, check directly that no value points into a
-	// memory-mapped file of the store directory. This fails deterministically even if
-	// the unmapped range happened to be reused below.
+	// Deterministic check that does not depend on the unmapped range faulting.
 	for _, v := range resp.Values {
 		if mapping := fileMappingContaining(t, unsafe.StringData(v)); strings.Contains(mapping, storeDir) {
 			t.Fatalf("label value %q points into memory-mapped file: %s", v, mapping)
 		}
 	}
 
-	// Remove the block from the bucket and let the store drop it, which closes the
-	// block and unmaps its index-header.
+	// Drop the block, which unmaps its index-header.
 	testutil.Ok(t, block.Delete(ctx, logger, bkt, id))
 	testutil.Ok(t, store.SyncBlocks(ctx))
 	testutil.Equals(t, 0, len(store.blocks))
 
-	// Read the response the way the gRPC server does after the handler returned.
-	// A fault here is recovered so the test fails instead of crashing the process.
+	// Read and marshal the response like gRPC does after the handler returned.
 	defer debug.SetPanicOnFault(debug.SetPanicOnFault(true))
 	got := make([]string, 0, len(resp.Values))
 	func() {
@@ -121,8 +115,7 @@ func testLabelValuesResponseOutlivesBlock(t *testing.T, lazyIndexReaderEnabled b
 	testutil.Equals(t, expected, got)
 }
 
-// fileMappingContaining returns the /proc/self/maps line of the mapping containing p,
-// or an empty string if p is not in a mapping or /proc/self/maps is unavailable.
+// fileMappingContaining returns the /proc/self/maps line containing p, or "".
 func fileMappingContaining(t *testing.T, p *byte) string {
 	t.Helper()
 
