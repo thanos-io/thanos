@@ -30,6 +30,7 @@ import (
 
 	"github.com/thanos-io/thanos/pkg/extprom"
 	"github.com/thanos-io/thanos/pkg/logutil"
+	"github.com/thanos-io/thanos/pkg/rules/rulespb"
 	"github.com/thanos-io/thanos/pkg/runutil"
 	"github.com/thanos-io/thanos/pkg/store/storepb"
 )
@@ -758,4 +759,111 @@ func TestManager_RecordingRuleMetadata(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestManager_SetExternalConfig(t *testing.T) {
+	dir := t.TempDir()
+	ruleFile := filepath.Join(dir, "rules.yaml")
+	testutil.Ok(t, os.WriteFile(ruleFile, []byte(`groups:
+- name: ext_cfg_group
+  interval: 10ms
+  rules:
+  - alert: ExtCfgAlert
+    expr: vector(1)
+    annotations:
+      url: "{{ $externalURL }}"
+      cluster: "{{ $externalLabels.cluster }}"
+`), 0600))
+
+	mgr := NewManager(
+		t.Context(),
+		nil,
+		dir,
+		rules.ManagerOptions{
+			Logger:       logutil.GoKitLogToSlog(log.NewNopLogger()),
+			AppendableV2: nopAppendable{},
+			Queryable:    nopQueryable{},
+			NotifyFunc:   func(context.Context, string, ...*rules.Alert) {},
+		},
+		func(storepb.PartialResponseStrategy) rules.QueryFunc {
+			return func(_ context.Context, _ string, ts time.Time) (promql.Vector, error) {
+				return promql.Vector{{T: ts.UnixMilli(), F: 1, Metric: labels.EmptyLabels()}}, nil
+			}
+		},
+		labels.FromStrings("cluster", "c1"),
+		"https://old.example.com",
+	)
+	mgr.Run()
+	t.Cleanup(mgr.Stop)
+
+	testutil.Ok(t, mgr.Update(10*time.Millisecond, []string{ruleFile}))
+
+	waitForAlert := func(t *testing.T, wantCluster, wantURL string) {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		testutil.Ok(t, runutil.Retry(10*time.Millisecond, ctx.Done(), func() error {
+			groups, _, err := NewGRPCClient(mgr).Rules(t.Context(), &rulespb.RulesRequest{Type: rulespb.RulesRequest_ALERT})
+			if err != nil {
+				return err
+			}
+			if len(groups.Groups) != 1 || len(groups.Groups[0].Rules) != 1 {
+				return errors.New("waiting for alert rule")
+			}
+			alertRule := groups.Groups[0].Rules[0].GetAlert()
+			if alertRule.Labels.PromLabels().Get("cluster") != wantCluster {
+				return errors.Errorf("want rule external label cluster=%s, got %s", wantCluster, alertRule.Labels.PromLabels().Get("cluster"))
+			}
+			if len(alertRule.Alerts) == 0 {
+				return errors.New("waiting for active alert")
+			}
+			ann := alertRule.Alerts[0].Annotations.PromLabels()
+			if ann.Get("cluster") != wantCluster || ann.Get("url") != wantURL {
+				return errors.Errorf("want annotations cluster=%s url=%s, got %s", wantCluster, wantURL, ann.String())
+			}
+			return nil
+		}))
+	}
+
+	waitForAlert(t, "c1", "https://old.example.com")
+
+	// Update external labels and URL concurrently with Rules reads, then reload rules.
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		for range 10 {
+			mgr.SetExternalConfig(labels.FromStrings("cluster", "c2"), "https://new.example.com")
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for range 10 {
+			_, _, _ = NewGRPCClient(mgr).Rules(t.Context(), &rulespb.RulesRequest{Type: rulespb.RulesRequest_ALL})
+		}
+	}()
+	wg.Wait()
+
+	testutil.Ok(t, mgr.Update(10*time.Millisecond, []string{ruleFile}))
+
+	// Unchanged rule group immediately reflects new external labels in Rules().
+	groups, _, err := NewGRPCClient(mgr).Rules(t.Context(), &rulespb.RulesRequest{Type: rulespb.RulesRequest_ALERT})
+	testutil.Ok(t, err)
+	testutil.Equals(t, 1, len(groups.Groups))
+	testutil.Equals(t, "c2", groups.Groups[0].Rules[0].GetAlert().Labels.PromLabels().Get("cluster"))
+
+	// Newly added or updated rule groups expand the new $externalLabels and $externalURL.
+	ruleFile2 := filepath.Join(dir, "rules_v2.yaml")
+	testutil.Ok(t, os.WriteFile(ruleFile2, []byte(`groups:
+- name: ext_cfg_group_v2
+  interval: 10ms
+  rules:
+  - alert: ExtCfgAlertV2
+    expr: vector(1)
+    annotations:
+      url: "{{ $externalURL }}"
+      cluster: "{{ $externalLabels.cluster }}"
+`), 0600))
+	testutil.Ok(t, mgr.Update(10*time.Millisecond, []string{ruleFile2}))
+	waitForAlert(t, "c2", "https://new.example.com")
 }

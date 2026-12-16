@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"sync"
 	"testing"
 	"time"
 
@@ -86,4 +87,78 @@ func TestPromClientsQueryable_DoNotAddThanosParams(t *testing.T) {
 			testutil.Equals(t, tc.wantThanosParams, gotQuery.Has("partial_response"))
 		})
 	}
+}
+
+func TestPromClientsQueryable_SetClients(t *testing.T) {
+	newClient := func(t *testing.T, alertName string) (*clientconfig.HTTPClient, *promclient.Client) {
+		t.Helper()
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"status":"success","data":{"resultType":"matrix","result":[{"metric":{"__name__":"ALERTS_FOR_STATE","alertname":"` + alertName + `"},"values":[[1700000000,"1700000000"]]}]}}`))
+		}))
+		t.Cleanup(srv.Close)
+
+		u, err := url.Parse(srv.URL)
+		testutil.Ok(t, err)
+
+		logger := log.NewNopLogger()
+		qc, err := clientconfig.NewClient(logger, clientconfig.HTTPEndpointsConfig{
+			Scheme: u.Scheme,
+		}, srv.Client(), staticAddressProvider{addrs: []string{u.Host}})
+		testutil.Ok(t, err)
+		return qc, promclient.NewClient(qc, logger, "thanos-rule")
+	}
+
+	qc1, pc1 := newClient(t, "AlertOne")
+	qc2, pc2 := newClient(t, "AlertTwo")
+
+	queryable := NewPromClientsQueryable(
+		log.NewNopLogger(),
+		[]*clientconfig.HTTPClient{qc1},
+		[]*promclient.Client{pc1},
+		http.MethodPost,
+		time.Minute,
+		nil,
+		false,
+	)
+
+	selectAlertName := func(t *testing.T) string {
+		t.Helper()
+		querier, err := queryable.Querier(1700000000*1000, 1700003600*1000)
+		testutil.Ok(t, err)
+		defer func() { testutil.Ok(t, querier.Close()) }()
+
+		ss := querier.Select(t.Context(), false, nil, labels.MustNewMatcher(labels.MatchEqual, labels.MetricName, "ALERTS_FOR_STATE"))
+		testutil.Equals(t, true, ss.Next())
+		name := ss.At().Labels().Get("alertname")
+		testutil.Equals(t, false, ss.Next())
+		testutil.Ok(t, ss.Err())
+		return name
+	}
+
+	testutil.Equals(t, "AlertOne", selectAlertName(t))
+
+	// Verify concurrent SetClients and Querier calls are race-free.
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		for range 20 {
+			queryable.SetClients([]*clientconfig.HTTPClient{qc1}, []*promclient.Client{pc1})
+			queryable.SetClients([]*clientconfig.HTTPClient{qc2}, []*promclient.Client{pc2})
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for range 20 {
+			q, err := queryable.Querier(1700000000*1000, 1700003600*1000)
+			if err == nil {
+				_ = q.Close()
+			}
+		}
+	}()
+	wg.Wait()
+
+	queryable.SetClients([]*clientconfig.HTTPClient{qc2}, []*promclient.Client{pc2})
+	testutil.Equals(t, "AlertTwo", selectAlertName(t))
 }

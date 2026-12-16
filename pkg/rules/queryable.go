@@ -7,7 +7,9 @@ import (
 	"context"
 	"math/rand"
 	"net/url"
+	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/go-kit/log"
@@ -25,12 +27,18 @@ import (
 	"github.com/thanos-io/thanos/pkg/store/storepb"
 )
 
+var (
+	_ storage.Queryable = (*promClientsQueryable)(nil)
+	_ storage.Querier   = (*promClientsQuerier)(nil)
+)
+
 type promClientsQueryable struct {
 	httpMethod           string
 	step                 time.Duration
 	doNotAddThanosParams bool
 
 	logger            log.Logger
+	mtx               sync.RWMutex
 	promClients       []*promclient.Client
 	queryClients      []*clientconfig.HTTPClient
 	ignoredLabelNames []string
@@ -68,8 +76,22 @@ func NewPromClientsQueryable(logger log.Logger, queryClients []*clientconfig.HTT
 	}
 }
 
+// SetClients replaces the query clients used for subsequent Querier calls.
+func (q *promClientsQueryable) SetClients(queryClients []*clientconfig.HTTPClient, promClients []*promclient.Client) {
+	q.mtx.Lock()
+	defer q.mtx.Unlock()
+
+	q.queryClients = slices.Clone(queryClients)
+	q.promClients = slices.Clone(promClients)
+}
+
 // Querier returns a new Querier for the given time range.
 func (q *promClientsQueryable) Querier(mint, maxt int64) (storage.Querier, error) {
+	q.mtx.RLock()
+	queryClients := q.queryClients
+	promClients := q.promClients
+	q.mtx.RUnlock()
+
 	return &promClientsQuerier{
 		mint:                 mint,
 		maxt:                 maxt,
@@ -77,8 +99,8 @@ func (q *promClientsQueryable) Querier(mint, maxt int64) (storage.Querier, error
 		httpMethod:           q.httpMethod,
 		doNotAddThanosParams: q.doNotAddThanosParams,
 		logger:               q.logger,
-		queryClients:         q.queryClients,
-		promClients:          q.promClients,
+		queryClients:         queryClients,
+		promClients:          promClients,
 		restoreIgnoreLabels:  q.ignoredLabelNames,
 		duplicatedQuery:      q.duplicatedQuery,
 	}, nil

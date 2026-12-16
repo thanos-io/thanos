@@ -139,7 +139,7 @@ func NewManager(
 	m := &Manager{
 		workDir:     filepath.Join(dataDir, tmpRuleDir),
 		mgrs:        make(map[storepb.PartialResponseStrategy]*rules.Manager),
-		extLset:     extLset,
+		extLset:     extLset.Copy(),
 		ruleFiles:   make(map[string]string),
 		externalURL: externalURL,
 	}
@@ -318,6 +318,19 @@ type configGroups struct {
 	Groups []configRuleAdapter `yaml:"groups"`
 }
 
+// SetExternalConfig updates the external labels and external URL returned by Rules
+// and passed to subsequent Update calls.
+// NOTE: Upstream Prometheus rules.Group.Equals does not compare externalLabels or
+// externalURL, so template expansions ($externalLabels, $externalURL) in unchanged
+// rule groups update when those groups change.
+func (m *Manager) SetExternalConfig(extLset labels.Labels, externalURL string) {
+	m.mtx.Lock()
+	defer m.mtx.Unlock()
+
+	m.extLset = extLset.Copy()
+	m.externalURL = externalURL
+}
+
 // Update updates rules from given files to all managers we hold. We decide which groups should go where, based on
 // special field in configGroups.configRuleAdapter struct.
 func (m *Manager) Update(evalInterval time.Duration, files []string) error {
@@ -429,7 +442,10 @@ func (m *Manager) Rules(r *rulespb.RulesRequest, s rulespb.Rules_RulesServer) (e
 		pgs = append(pgs, filtered)
 	}
 
-	enrichRulesWithExtLabels(pgs, m.extLset)
+	m.mtx.RLock()
+	extLset := m.extLset
+	m.mtx.RUnlock()
+	enrichRulesWithExtLabels(pgs, extLset)
 
 	for _, pg := range pgs {
 		err = s.Send(&rulespb.RulesResponse{Result: &rulespb.RulesResponse_Group{Group: pg}})
