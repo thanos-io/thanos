@@ -11,6 +11,7 @@ import (
 	"math/rand"
 	"sort"
 	"testing"
+	"time"
 
 	"github.com/cespare/xxhash/v2"
 	"github.com/go-kit/log"
@@ -23,6 +24,7 @@ import (
 
 	"github.com/efficientgo/core/testutil"
 
+	"github.com/thanos-io/thanos/pkg/block/metadata"
 	"github.com/thanos-io/thanos/pkg/component"
 	"github.com/thanos-io/thanos/pkg/logutil"
 	"github.com/thanos-io/thanos/pkg/store/labelpb"
@@ -267,6 +269,104 @@ func TestTSDBStore_SeriesStopsOnCancel(t *testing.T) {
 	testutil.Equals(t, codes.Canceled, status.Code(err))
 	testutil.Assert(t, cancelDB.pulled <= seriesContextCheckInterval+1, "read %d of %d series after cancellation", cancelDB.pulled, numSeries)
 	testutil.Equals(t, 0, len(srv.SeriesSet))
+}
+
+// TestTSDBStore_ContextErrorKeepsCode checks that a context error returned by
+// the TSDB itself, before any result is read, keeps its gRPC code. The TSDB
+// index reader checks the context while it sorts postings, which a TSDB with
+// more than one block always does.
+func TestTSDBStore_ContextErrorKeepsCode(t *testing.T) {
+	defer custom.TolerantVerifyLeak(t)
+
+	ctx := context.Background()
+	dir := t.TempDir()
+	var series []labels.Labels
+	for i := range 10 {
+		series = append(series, labels.FromStrings("__name__", "up", "i", fmt.Sprintf("%05d", i)))
+	}
+	// Two blocks, so the TSDB querier merges them and selects sorted series.
+	_, err := e2eutil.CreateBlock(ctx, dir, series, 10, 0, 1000, labels.EmptyLabels(), 0, metadata.NoneFunc, nil)
+	testutil.Ok(t, err)
+	_, err = e2eutil.CreateBlock(ctx, dir, series, 10, 1000, 2000, labels.EmptyLabels(), 0, metadata.NoneFunc, nil)
+	testutil.Ok(t, err)
+
+	opts := tsdb.DefaultOptions()
+	opts.RetentionDuration = math.MaxInt64
+	db, err := tsdb.Open(dir, nil, nil, opts, nil)
+	testutil.Ok(t, err)
+	defer func() { testutil.Ok(t, db.Close()) }()
+	testutil.Equals(t, 2, len(db.Blocks()))
+
+	tsdbStore := NewTSDBStore(nil, db, component.Receive, labels.FromStrings("replica", "a"))
+	matchers := []storepb.LabelMatcher{{Type: storepb.LabelMatcher_EQ, Name: "__name__", Value: "up"}}
+
+	for _, call := range []struct {
+		name string
+		do   func(ctx context.Context) error
+	}{
+		{
+			name: "Series",
+			do: func(ctx context.Context) error {
+				srv := storetestutil.NewSeriesServer(ctx)
+				err := tsdbStore.Series(&storepb.SeriesRequest{MinTime: 0, MaxTime: 2000, Matchers: matchers}, srv)
+				testutil.Equals(t, 0, len(srv.SeriesSet))
+				return err
+			},
+		},
+		{
+			name: "LabelNames",
+			do: func(ctx context.Context) error {
+				_, err := tsdbStore.LabelNames(ctx, &storepb.LabelNamesRequest{Start: 0, End: 2000, Matchers: matchers})
+				return err
+			},
+		},
+		{
+			name: "LabelValues",
+			do: func(ctx context.Context) error {
+				_, err := tsdbStore.LabelValues(ctx, &storepb.LabelValuesRequest{Label: "i", Start: 0, End: 2000, Matchers: matchers})
+				return err
+			},
+		},
+		{
+			name: "LabelValues of an external label",
+			do: func(ctx context.Context) error {
+				_, err := tsdbStore.LabelValues(ctx, &storepb.LabelValuesRequest{Label: "replica", Start: 0, End: 2000, Matchers: matchers})
+				return err
+			},
+		},
+	} {
+		for _, tcase := range []struct {
+			name   string
+			ctx    func() (context.Context, context.CancelFunc)
+			expect codes.Code
+		}{
+			{
+				name: "canceled",
+				ctx: func() (context.Context, context.CancelFunc) {
+					ctx, cancel := context.WithCancel(context.Background())
+					cancel()
+					return ctx, cancel
+				},
+				expect: codes.Canceled,
+			},
+			{
+				name: "deadline exceeded",
+				ctx: func() (context.Context, context.CancelFunc) {
+					return context.WithDeadline(context.Background(), time.Unix(0, 0))
+				},
+				expect: codes.DeadlineExceeded,
+			},
+		} {
+			t.Run(call.name+"/"+tcase.name, func(t *testing.T) {
+				ctx, cancel := tcase.ctx()
+				defer cancel()
+
+				err := call.do(ctx)
+				testutil.NotOk(t, err)
+				testutil.Equals(t, tcase.expect, status.Code(err))
+			})
+		}
+	}
 }
 
 type delegatorServer struct {
