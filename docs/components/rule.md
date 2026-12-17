@@ -513,8 +513,11 @@ Flags:
                                  period.
       --restore-ignored-label=RESTORE-IGNORED-LABEL ...
                                  Label names to be ignored when restoring alerts
-                                 from the remote storage. This is only used in
-                                 stateless mode.
+                                 from the remote storage. Labels explicitly
+                                 required by the alert state query matchers (for
+                                 example, static labels defined on the alerting
+                                 rule) are kept. This is only used in stateless
+                                 mode.
       --rule-concurrent-evaluation=1
                                  How many rules can be evaluated concurrently.
                                  Default is 1.
