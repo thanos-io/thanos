@@ -159,6 +159,7 @@ $ thanos -h
 ```
 $ git commit -s -m 'This is my commit message'
 ```
+
 * You can also alias `commit` as `commit -s` in your `~/.gitconfig` to signoff all your future commits.
 * If you have authored an unsigned commit, you can update it using `git commit --amend --signoff`. If you've pushed your changes to GitHub already you'll need to force push your branch after this with `git push -f`.
 
