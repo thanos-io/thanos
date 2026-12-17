@@ -476,7 +476,11 @@ Flags:
                                  contains alert relabelling configuration.
       --alert.query-template="/graph?g0.expr={{.Expr}}&g0.tab=1"
                                  Template to use in alerts source field.
-                                 Need only include {{.Expr}} parameter
+                                 Available fields: {{.Expr}} (URL-escaped
+                                 expression), {{.RawExpr}} (unescaped
+                                 expression), {{.FiredAt}} (alert firing time).
+                                 Template functions include urlquery, toJson,
+                                 and addDuration.
       --store.limits.request-series=0
                                  The maximum series allowed for a single Series
                                  request. The Series call fails if this limit is
@@ -519,8 +523,11 @@ Flags:
                                  period.
       --restore-ignored-label=RESTORE-IGNORED-LABEL ...
                                  Label names to be ignored when restoring alerts
-                                 from the remote storage. This is only used in
-                                 stateless mode.
+                                 from the remote storage. Labels explicitly
+                                 required by the alert state query matchers (for
+                                 example, static labels defined on the alerting
+                                 rule) are kept. This is only used in stateless
+                                 mode.
       --rule-concurrent-evaluation=1
                                  How many rules can be evaluated concurrently.
                                  Default is 1.
@@ -538,8 +545,11 @@ Flags:
                                  (enables promql experimental functions for
                                  ruler), metadata-wal-records (enables metadata
                                  WAL records in stateless ruler for Remote Write
-                                 2.0), type-and-unit-labels (enables metric type
-                                 and unit labels __type__ and __unit__ in ruler)
+                                 2.0), st-storage (enables start timestamp WAL
+                                 storage in stateless ruler for Remote Write
+                                 2.0 stateless-st mode), type-and-unit-labels
+                                 (enables metric type and unit labels __type__
+                                 and __unit__ in ruler)
       --[no-]tsdb.enable-native-histograms
                                  (Deprecated) Enables the ingestion of native
                                  histograms. This flag is a no-op now and will
