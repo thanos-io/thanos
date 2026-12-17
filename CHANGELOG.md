@@ -50,6 +50,7 @@ We use *breaking :warning:* to mark changes that are not backward compatible (re
 
 ### Changed
 
+- [#9182](https://github.com/thanos-io/thanos/pull/9182): Store, Query, Query-Frontend: Allow Store Gateway to fall back to coarser downsampled blocks for uncovered time gaps when `auto` downsampling is active, while keeping explicit `max_source_resolution` values as strict upper bounds.
 - [#9208](https://github.com/thanos-io/thanos/pull/9208): Build with Go 1.27.5 to fix Go standard library vulnerabilities, including GO-2026-6859, GO-2026-7037, GO-2026-7038, GO-2026-7039, GO-2026-7049, GO-2026-7051 and GO-2026-7052.
 - [#9156](https://github.com/thanos-io/thanos/pull/9156): Store: Reduce index-header memory by keeping the shortest separating prefix of each sampled postings offset value instead of a copy of the full value.
 - [#6099](https://github.com/thanos-io/thanos/issues/6099): Tracing: drop the noisiest INTERNAL spans (`proxy.series`, `proxy.label_names`, `proxy.label_values`, `bucket_store_block_series`, `send_rules_response`, `send_rule_group_response`) so distributed traces stay usable; gRPC CLIENT/SERVER spans remain.
