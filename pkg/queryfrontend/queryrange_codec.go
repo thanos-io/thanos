@@ -302,6 +302,20 @@ func parseShardInfo(ss url.Values, key string) (*storepb.ShardInfo, error) {
 	return &info, nil
 }
 
+func parseLimitParam(s string) (int64, error) {
+	if s == "" {
+		return 0, nil
+	}
+	limit, err := strconv.Atoi(s)
+	if err != nil {
+		return 0, httpgrpc.Errorf(http.StatusBadRequest, "cannot parse %q to a valid limit", s)
+	}
+	if limit < 0 {
+		return 0, httpgrpc.Errorf(http.StatusBadRequest, "limit must be non-negative")
+	}
+	return int64(limit), nil
+}
+
 func encodeTime(t int64) string {
 	f := float64(t) / 1.0e3
 	return strconv.FormatFloat(f, 'f', -1, 64)
