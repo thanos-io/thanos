@@ -119,7 +119,12 @@ func Test_executeAlertQueryTemplate(t *testing.T) {
 			template:  `/monitoring/metrics-explorer;endTime={{.FiredAt.UTC.Format "2006-01-02T15:04:05Z07:00"}};startTime={{(addDuration .FiredAt "-1h").UTC.Format "2006-01-02T15:04:05Z07:00"}}?project=my-project&pageState={{printf "{\"xyChart\":{\"dataSets\":[{\"prometheusQuery\":%s}]}}" (toJson .RawExpr) | urlquery}}`,
 			expr:      `up{job="foo bar"} > 0`,
 			firedAt:   firedAt,
-			expectStr: `/monitoring/metrics-explorer;endTime=2026-12-11T08:00:00Z;startTime=2026-12-11T07:00:00Z?project=my-project&pageState=%7B%22xyChart%22%3A%7B%22dataSets%22%3A%5B%7B%22prometheusQuery%22%3A%22up%7Bjob%3D%5C%22foo+bar%5C%22%7D+%5Cu003e+0%22%7D%5D%7D%7D`,
+			expectStr: `/monitoring/metrics-explorer;endTime=2026-12-11T08:00:00Z;startTime=2026-12-11T07:00:00Z?project=my-project&pageState=%7B%22xyChart%22%3A%7B%22dataSets%22%3A%5B%7B%22prometheusQuery%22%3A%22up%7Bjob%3D%5C%22foo+bar%5C%22%7D+%3E+0%22%7D%5D%7D%7D`,
+		},
+		{
+			template:  `{{toJson .RawExpr}}`,
+			expr:      `a < 1 && b > 2`,
+			expectStr: `"a < 1 && b > 2"`,
 		},
 	}
 	for _, td := range tData {
@@ -463,4 +468,105 @@ func TestOpenStatelessRuleStorage_RemoteWriteV2(t *testing.T) {
 			testutil.Equals(t, tc.expHelp, req.Symbols[req.Timeseries[0].Metadata.HelpRef])
 		})
 	}
+}
+
+func TestOpenStatelessRuleStorage_RemoteWriteV2StatelessST(t *testing.T) {
+	reqCh := make(chan *writev2.Request, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		compressed, err := io.ReadAll(r.Body)
+		if err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		raw, err := snappy.Decode(nil, compressed)
+		if err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		var req writev2.Request
+		if err := req.Unmarshal(raw); err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		var writtenSamples int
+		for _, ts := range req.Timeseries {
+			writtenSamples += len(ts.Samples)
+		}
+		w.Header().Set("X-Prometheus-Remote-Write-Written-Samples", strconv.Itoa(writtenSamples))
+		w.Header().Set("X-Prometheus-Remote-Write-Written-Histograms", "0")
+		w.Header().Set("X-Prometheus-Remote-Write-Written-Exemplars", "0")
+		w.WriteHeader(http.StatusNoContent)
+		select {
+		case reqCh <- &req:
+		default:
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	rwCfgYAML := fmt.Sprintf(`remote_write:
+  - url: %s
+    protobuf_message: %s
+    mode: stateless-st
+    queue_config:
+      batch_send_deadline: 50ms
+`, srv.URL, remote.WriteV2MessageType)
+
+	dataDir := t.TempDir()
+	extLabels := labels.FromStrings("replica", "0")
+
+	// Without st-storage enabled, stateless-st mode must be rejected and release dataDir.
+	disabledOpts := agent.DefaultOptions()
+	disabledOpts.EnableMetadataWALRecords = true
+	_, err := openStatelessRuleStorage(log.NewNopLogger(), prometheus.NewRegistry(), dataDir, []byte(rwCfgYAML), extLabels, disabledOpts, false)
+	testutil.NotOk(t, err)
+
+	// With st-storage enabled, stateless-st mode starts cleanly and propagates start timestamps.
+	enabledOpts := agent.DefaultOptions()
+	enabledOpts.EnableMetadataWALRecords = true
+	enabledOpts.EnableSTStorage = true
+	store, err := openStatelessRuleStorage(log.NewNopLogger(), prometheus.NewRegistry(), dataDir, []byte(rwCfgYAML), extLabels, enabledOpts, false)
+	testutil.Ok(t, err)
+	t.Cleanup(func() {
+		testutil.Ok(t, store.Close())
+	})
+
+	var (
+		req      *writev2.Request
+		st       = time.Now().Add(-time.Minute).UnixMilli()
+		ts       = time.Now().Add(time.Second).UnixMilli()
+		deadline = time.After(3 * time.Second)
+		ticker   = time.NewTicker(50 * time.Millisecond)
+	)
+	defer ticker.Stop()
+
+	for req == nil {
+		app := store.AppenderV2(t.Context())
+		_, err := app.Append(
+			0,
+			labels.FromStrings("__name__", "rule:requests_total"),
+			st,
+			ts,
+			7,
+			nil,
+			nil,
+			storage.AOptions{
+				Metadata: prommetadata.Metadata{Type: model.MetricTypeCounter},
+			},
+		)
+		testutil.Ok(t, err)
+		testutil.Ok(t, app.Commit())
+		ts++
+
+		select {
+		case req = <-reqCh:
+		case <-ticker.C:
+		case <-deadline:
+			t.Fatal("timed out waiting for remote write v2 stateless-st request")
+		}
+	}
+
+	testutil.Assert(t, len(req.Timeseries) > 0, "expected at least one timeseries")
+	testutil.Assert(t, len(req.Timeseries[0].Samples) > 0, "expected at least one sample")
+	testutil.Equals(t, st, req.Timeseries[0].Samples[0].StartTimestamp)
+	testutil.Equals(t, 7.0, req.Timeseries[0].Samples[0].Value)
 }
