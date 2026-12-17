@@ -16,6 +16,8 @@ We use *breaking :warning:* to mark changes that are not backward compatible (re
 
 ### Changed
 
+- [#9182](https://github.com/thanos-io/thanos/pull/9182): Store, Query, Query-Frontend: Allow Store Gateway to fall back to coarser downsampled blocks for uncovered time gaps when `auto` downsampling is active, while keeping explicit `max_source_resolution` values as strict upper bounds.
+
 ## [v0.43.0-rc.0](https://github.com/thanos-io/thanos/tree/release-0.43) - 2026 12 26 (in progress)
 
 ### Added
