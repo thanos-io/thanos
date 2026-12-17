@@ -12,16 +12,29 @@ We use *breaking :warning:* to mark changes that are not backward compatible (re
 
 ### Added
 
+- [#9213](https://github.com/thanos-io/thanos/pull/9213): Rule: Add `st-storage` option to `--enable-feature` in stateless Thanos Ruler to support Remote Write 2.0 `stateless-st` mode.
+- [#9200](https://github.com/thanos-io/thanos/pull/9200): Rule: Expose `RawExpr`, `FiredAt`, `toJson`, and `addDuration` in `--alert.query-template` for structured alert source URLs.
+- [#9172](https://github.com/thanos-io/thanos/pull/9172): *: Add end-to-end XOR2 float chunk encoding support across StoreAPI, Sidecar, Store Gateway, Query, Receive, Rule, and Compactor (`--tsdb.float-chunk-encoding` on Receive and Rule, `--compact.float-chunk-encoding` on Compactor). Upgrade all Queriers (and any other StoreAPI clients) before enabling `xor2` or uploading XOR2 blocks.
+- [#9086](https://github.com/thanos-io/thanos/pull/9086) Thanos Receive: Add `--tsdb.block-reload-interval` to configure the TSDB block reload and head-chunk memory-mapping interval.
 - [#9059](https://github.com/thanos-io/thanos/issues/9059) Store: Add `thanos_bucket_store_chunk_pool_used_bytes` and `thanos_bucket_store_chunk_pool_max_bytes` gauges for the chunk pool.
 - [#8356](https://github.com/thanos-io/thanos/pull/8356): receive: Add retry-after backoff with jitter via header field to active-series-limiting (429) and quorum-unavailable (503) responses
 - [#8882](https://github.com/thanos-io/thanos/pull/8882) Receive: implement multi-tenant writes; greatly improves throughput when using the split tenant label functionality.
 - [#8876](https://github.com/thanos-io/thanos/pull/8876): Query-Frontend: Reuse compatible lower-step query range cache entries by subsampling cached responses.
 - [#9056](https://github.com/thanos-io/thanos/pull/9056): *: Add `http_headers` to the HTTP client config, so Rule can send custom headers to query and Alertmanager endpoints (also available in Sidecar and Receive).
+- [#8234](https://github.com/thanos-io/thanos/pull/8234) ruler: Add flag to configure the queue for pending Alertmanager notifications
 - [#9010](https://github.com/thanos-io/thanos/pull/9010): Receive: Add `zstd` as a supported `--receive.grpc-compression` algorithm for replication requests between receivers.
 
 ### Fixed
 
+- [#9199](https://github.com/thanos-io/thanos/pull/9199): Rule: Respect `--query.only-prometheus-params` in stateless alert `for` state restoration queries (`NewPromClientsQueryable`).
+- [#9172](https://github.com/thanos-io/thanos/pull/9172): Query: Fix `Seek(t <= 0)` before the first `Next()` on `chunkSeriesIterator`, `lazyChunkSeriesIterator`, and `histogramResetDetector` returning `ValNone` prematurely when the underlying iterator initializes `t=0`.
+- *: Update `github.com/go-jose/go-jose/v4` to v4.1.9 to fix [CVE-2026-116587](https://github.com/go-jose/go-jose/security/advisories/GHSA-mgcc-cww5-fp2q), [CVE-2026-116586](https://github.com/go-jose/go-jose/security/advisories/GHSA-vvm8-gf78-28g4) and [CVE-2026-116585](https://github.com/go-jose/go-jose/security/advisories/GHSA-4w3g-jfj2-cw2q): excess CPU when parsing JWKs with crafted RSA keys, and panics in JSON parsing and CBC-HMAC processing.
+- *: Update `github.com/klauspost/compress` to v1.20.2 to fix [CVE-2026-116591](https://github.com/klauspost/compress/security/advisories/GHSA-fpmh-frq8-7rj8), a panic when decoding crafted zstd input.
+- [#9113](https://github.com/thanos-io/thanos/pull/9113): Tools: Fix `tools bucket rewrite` panicking with a nil pointer dereference on downsampled blocks. Deletions of whole series now work on downsampled blocks; deletions with `intervals` and relabeling return an error instead of silently dropping data.
+- [#9090](https://github.com/thanos-io/thanos/pull/9090): Query: Scope TSDB selector matchers to each StoreAPI so external labels from other stores do not hide matching series, label names or label values.
+- [#9081](https://github.com/thanos-io/thanos/pull/9081): Receive: Apply the `write.global.max_concurrency` limit to Cap'n Proto replication writes. Writes waiting for the gate are released when the router cancels them, instead of piling up on the TSDB appender of an ingester that cannot keep up.
 - [#9065](https://github.com/thanos-io/thanos/pull/9065): Receive: Stop reading the TSDB in `Series` once the request is canceled, so requests abandoned by the Querier's `--store.response-timeout` no longer keep running and holding memory until completion.
+- [#9055](https://github.com/thanos-io/thanos/pull/9055): Query: lazy chunk iterator creation with reuse in chunkSeriesIterator.
 - [#9014](https://github.com/thanos-io/thanos/pull/9014): Reloader: Optimize `Watch` to allocate constant memory despite the config size.
 - [#8990](https://github.com/thanos-io/thanos/pull/8990): Receive: Avoid a panic when pruning starts before a tenant TSDB is ready.
 - [#8968](https://github.com/thanos-io/thanos/pull/8968): *: Bump `google.golang.org/grpc` to v1.82.1 to fix GHSA-hrxh-6v49-42gf (CVSS 8.6): HTTP/2 Rapid Reset DoS bypass, xDS RBAC authorization bypass, and NOT-rule panic.
@@ -32,9 +45,12 @@ We use *breaking :warning:* to mark changes that are not backward compatible (re
 - [#9054](https://github.com/thanos-io/thanos/pull/9054): Store: Count batched series responses in `thanos_store_server_series_requested` and `thanos_store_server_chunks_requested`.
 - [#8970](https://github.com/thanos-io/thanos/pull/8970): clientconfig: Fix TLS client permanently failing with `unable to use specified CA cert: none configured` after cert/key file rotation, since `TLSRoundTripperSettings.CA` was never populated.
 - [#8937](https://github.com/thanos-io/thanos/pull/8937): Compact: Fix `tools bucket rewrite` silently writing a block with missing data when the source series set fails during relabeling.
+- [#9087](https://github.com/thanos-io/thanos/pull/9087): Query: Delete `storeInfo()` and instead use `st.Addr()` where it was used.
+- [#9105](https://github.com/thanos-io/thanos/pull/9105): Receive: Reuse buffers of Cap'n Proto replication messages up to 8 MiB, which piled up in memory when messages were 512 KiB–1 MiB.
 
 ### Changed
 
+- [#9156](https://github.com/thanos-io/thanos/pull/9156): Store: Reduce index-header memory by keeping the shortest separating prefix of each sampled postings offset value instead of a copy of the full value.
 - [#6099](https://github.com/thanos-io/thanos/issues/6099): Tracing: drop the noisiest INTERNAL spans (`proxy.series`, `proxy.label_names`, `proxy.label_values`, `bucket_store_block_series`, `send_rules_response`, `send_rule_group_response`) so distributed traces stay usable; gRPC CLIENT/SERVER spans remain.
 - [#8907](https://github.com/thanos-io/thanos/pull/8907): UI: Migrate the React app (`pkg/ui/react-app`) from npm to pnpm; contributors now need pnpm 11+ instead of npm to build the Web UI.
 - [#8943](https://github.com/thanos-io/thanos/pull/8943): receive: always intern. *breaking :warning:* `--writer.intern` was removed on Thanos Receive and Receive will fail to start if that command line parameter is provided

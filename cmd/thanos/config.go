@@ -21,7 +21,9 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/common/model"
+	promconfig "github.com/prometheus/prometheus/config"
 	"github.com/prometheus/prometheus/model/labels"
+	"github.com/prometheus/prometheus/tsdb/chunkenc"
 
 	"github.com/thanos-io/thanos/pkg/extgrpc"
 	"github.com/thanos-io/thanos/pkg/extgrpc/snappy"
@@ -319,7 +321,7 @@ func (ac *alertMgrConfig) registerFlag(cmd extflag.FlagClause) *alertMgrConfig {
 	cmd.Flag("alert.label-drop", "Labels by name to drop before sending to alertmanager. This allows alert to be deduplicated on replica label (repeated). Similar Prometheus alert relabelling").
 		StringsVar(&ac.alertExcludeLabels)
 	ac.alertRelabelConfigPath = extflag.RegisterPathOrContent(cmd, "alert.relabel-config", "YAML file that contains alert relabelling configuration.", extflag.WithEnvSubstitution())
-	ac.alertSourceTemplate = cmd.Flag("alert.query-template", "Template to use in alerts source field. Need only include {{.Expr}} parameter").Default("/graph?g0.expr={{.Expr}}&g0.tab=1").String()
+	ac.alertSourceTemplate = cmd.Flag("alert.query-template", "Template to use in alerts source field. Available fields: {{.Expr}} (URL-escaped expression), {{.RawExpr}} (unescaped expression), {{.FiredAt}} (alert firing time). Template functions include urlquery, toJson, and addDuration.").Default("/graph?g0.expr={{.Expr}}&g0.tab=1").String()
 
 	return ac
 }
@@ -372,7 +374,7 @@ func configureGoAutoMemLimit(common goMemLimitConfig) (int64, error) {
 	}
 
 	if common.enableAutoGoMemlimit {
-		limits, err = memlimit.SetGoMemLimitWithOpts(
+		limits, err = memlimit.Set(
 			memlimit.WithRatio(common.memlimitRatio),
 			memlimit.WithProvider(
 				memlimit.ApplyFallback(
@@ -387,4 +389,20 @@ func configureGoAutoMemLimit(common goMemLimitConfig) (int64, error) {
 	}
 
 	return limits, nil
+}
+
+func parseFloatChunkEncoding(encoding string) (chunkenc.Encoding, error) {
+	switch encoding {
+	case "", promconfig.FloatChunkEncodingXOR:
+		return chunkenc.EncXOR, nil
+	case promconfig.FloatChunkEncodingXOR2:
+		return chunkenc.EncXOR2, nil
+	default:
+		return chunkenc.EncNone, errors.Errorf(
+			"unsupported float chunk encoding %q, supported values: %q, %q",
+			encoding,
+			promconfig.FloatChunkEncodingXOR,
+			promconfig.FloatChunkEncodingXOR2,
+		)
+	}
 }

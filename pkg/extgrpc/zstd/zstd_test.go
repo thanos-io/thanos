@@ -28,7 +28,6 @@ func TestZstd(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.test, func(t *testing.T) {
 			var buf bytes.Buffer
-			// Compress
 			w, err := c.Compress(&buf)
 			require.NoError(t, err)
 			n, err := w.Write([]byte(test.input))
@@ -36,7 +35,6 @@ func TestZstd(t *testing.T) {
 			assert.Len(t, test.input, n)
 			err = w.Close()
 			require.NoError(t, err)
-			// Decompress
 			r, err := c.Decompress(&buf)
 			require.NoError(t, err)
 

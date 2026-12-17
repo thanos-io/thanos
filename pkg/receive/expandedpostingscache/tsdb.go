@@ -15,7 +15,6 @@ import (
 	"github.com/prometheus/prometheus/model/labels"
 	"github.com/prometheus/prometheus/storage"
 	prom_tsdb "github.com/prometheus/prometheus/tsdb"
-	tsdb_errors "github.com/prometheus/prometheus/tsdb/errors"
 	"github.com/prometheus/prometheus/tsdb/index"
 	"github.com/prometheus/prometheus/tsdb/tombstones"
 	"github.com/prometheus/prometheus/util/annotations"
@@ -82,13 +81,12 @@ func (q *blockBaseQuerier) Close() error {
 		return errors.New("block querier already closed")
 	}
 
-	errs := tsdb_errors.NewMulti(
+	q.closed = true
+	return errors.Join(
 		q.index.Close(),
 		q.chunks.Close(),
 		q.tombstones.Close(),
 	)
-	q.closed = true
-	return errs.Err()
 }
 
 type cachedBlockChunkQuerier struct {
@@ -138,10 +136,10 @@ func selectChunkSeriesSet(ctx context.Context, sortSeries bool, hints *storage.S
 	}
 
 	if sharded {
-		postings = ir.ShardedPostings(postings, hints.ShardIndex, hints.ShardCount)
+		postings = ir.ShardedPostings(ctx, postings, hints.ShardIndex, hints.ShardCount)
 	}
 	if sortSeries {
-		postings = ir.SortedPostings(postings)
+		postings = ir.SortedPostings(ctx, postings)
 	}
 	return prom_tsdb.NewBlockChunkSeriesSet(blockID, ir, chunks, tombstones, postings, mint, maxt, disableTrimming)
 }
