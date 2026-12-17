@@ -2071,6 +2071,58 @@ func TestRulesHandler(t *testing.T) {
 	}
 }
 
+func TestAlertsHandler(t *testing.T) {
+	activeAt := time.Date(2026, 11, 27, 10, 34, 38, 0, time.UTC)
+
+	newAlerts := func(t *testing.T, groups map[rulespb.RulesRequest_Type][]*rulespb.RuleGroup) []byte {
+		t.Helper()
+		endpoint := NewAlertsHandler(mockedRulesClient{g: groups}, false)
+		req, err := http.NewRequest(http.MethodGet, "http://example.com/api/v1/alerts", nil)
+		testutil.Ok(t, err)
+		res, errs, apiErr, release := endpoint(req.WithContext(context.Background()))
+		defer release()
+		testutil.Equals(t, 0, len(errs))
+		testutil.Assert(t, apiErr == nil, "unexpected error %v", apiErr)
+		b, err := json.Marshal(res)
+		testutil.Ok(t, err)
+		return b
+	}
+
+	t.Run("no active alerts encode as an empty array", func(t *testing.T) {
+		got := newAlerts(t, map[rulespb.RulesRequest_Type][]*rulespb.RuleGroup{
+			rulespb.RulesRequest_ALERT: {{Name: "grp"}},
+		})
+		testutil.Equals(t, `{"alerts":[]}`, string(got))
+	})
+
+	t.Run("alerts are flattened across groups and rules", func(t *testing.T) {
+		got := newAlerts(t, map[rulespb.RulesRequest_Type][]*rulespb.RuleGroup{
+			rulespb.RulesRequest_ALERT: {
+				{
+					Name: "grp",
+					Rules: []*rulespb.Rule{
+						rulespb.NewAlertingRule(&rulespb.Alert{
+							Name: "a",
+							Alerts: []*rulespb.AlertInstance{
+								{Value: "1", State: rulespb.AlertState_FIRING, ActiveAt: &activeAt},
+								{Value: "2", State: rulespb.AlertState_PENDING},
+							},
+						}),
+					},
+				},
+			},
+		})
+		var out map[string]json.RawMessage
+		testutil.Ok(t, json.Unmarshal(got, &out))
+		_, hasOldKey := out["Alerts"]
+		testutil.Assert(t, !hasOldKey, "response must not use the non-standard %q key", "Alerts")
+		var alerts []rulespb.AlertInstance
+		testutil.Ok(t, json.Unmarshal(out["alerts"], &alerts))
+		testutil.Equals(t, 2, len(alerts))
+		testutil.Equals(t, "1", alerts[0].Value)
+	})
+}
+
 func BenchmarkQueryResultEncoding(b *testing.B) {
 	var mat promql.Matrix
 	for i := range 1000 {

@@ -186,6 +186,21 @@ func (r *RuleGroups) MarshalJSON() ([]byte, error) {
 	return json.Marshal((*plain)(r))
 }
 
+// Alerts is the response payload for /api/v1/alerts, shared by the Query and
+// Rule APIs so the two endpoints cannot drift apart.
+type Alerts struct {
+	Alerts []*AlertInstance `json:"alerts"`
+}
+
+func (a *Alerts) MarshalJSON() ([]byte, error) {
+	if a.Alerts == nil {
+		// Ensure that empty slices are marshaled as '[]' and not 'null'.
+		return []byte(`{"alerts":[]}`), nil
+	}
+	type plain Alerts
+	return json.Marshal((*plain)(a))
+}
+
 // Compare compares rule group x and y and returns:
 //
 //	< 0 if x < y   if rule group r1 is not equal and lexically before rule group r2
