@@ -363,6 +363,39 @@ func TestBucketBlock_matchLabels(t *testing.T) {
 	}, meta.Thanos.Labels)
 }
 
+func TestBucketBlockSet_StaggeredRetention(t *testing.T) {
+	const day = int64(24 * time.Hour / time.Millisecond)
+	const raw, fiveMin, oneHour = downsample.ResLevel0, downsample.ResLevel1, downsample.ResLevel2
+	set := newBucketBlockSet(labels.EmptyLabels())
+	for resolution, retention := range map[int64]int64{raw: 14, fiveMin: 30, oneHour: 3 * 365} {
+		var m metadata.Meta
+		m.MinTime, m.MaxTime = -retention*day, 0
+		m.Thanos.Downsample.Resolution = resolution
+		testutil.Ok(t, set.add(&bucketBlock{meta: &m}))
+	}
+	type window struct{ resolution, mint, maxt int64 }
+	for _, tc := range []struct {
+		name                   string
+		mint, maxt, resolution int64
+		auto                   bool
+		want                   []window
+	}{
+		{"four weeks outside 5m retention", -88 * day, -60 * day, fiveMin, true, []window{{oneHour, -88 * day, -60 * day}}},
+		{"cross 5m retention boundary", -60 * day, -20 * day, fiveMin, true, []window{{oneHour, -60 * day, -30*day - 1}, {fiveMin, -30 * day, -20 * day}}},
+		{"explicit 5m cannot use 1h", -88 * day, -60 * day, fiveMin, false, nil},
+		{"explicit raw cannot use 5m", -29 * day, -20 * day, raw, false, nil},
+		{"explicit raw cannot use 1h", -88 * day, -60 * day, raw, false, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var got []window
+			for _, q := range set.getForQuery(tc.mint, tc.maxt, tc.resolution, tc.auto, nil) {
+				got = append(got, window{q.block.meta.Thanos.Downsample.Resolution, q.mint, q.maxt})
+			}
+			testutil.Equals(t, tc.want, got)
+		})
+	}
+}
+
 func TestBucketBlockSet_addGet(t *testing.T) {
 	t.Parallel()
 

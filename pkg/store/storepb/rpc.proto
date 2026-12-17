@@ -120,6 +120,11 @@ message SeriesRequest {
   // response_batch_size is used to batch Series messages into one SeriesResponse
   // If set to 0 or 1, each Series is sent as a separate response
   int64 response_batch_size = 16;
+
+  // With auto downsampling, stores may fill time ranges not covered at or
+  // below max_resolution_window with the finest available coarser blocks.
+  // Otherwise max_resolution_window is a strict upper bound (0 means raw).
+  bool allow_coarser_resolution = 17;
 }
 
 // QueryHints represents hints from PromQL that might help to

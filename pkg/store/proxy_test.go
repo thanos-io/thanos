@@ -1404,6 +1404,7 @@ func TestProxyStore_Series_RequestParamsProxied(t *testing.T) {
 		Matchers:                []storepb.LabelMatcher{{Name: "ext", Value: "1", Type: storepb.LabelMatcher_EQ}},
 		PartialResponseStrategy: storepb.PartialResponseStrategy_WARN,
 		MaxResolutionWindow:     1234,
+		AllowCoarserResolution:  true,
 		Aggregates: []storepb.Aggr{
 			storepb.Aggr_COUNTER,
 			storepb.Aggr_COUNT,
