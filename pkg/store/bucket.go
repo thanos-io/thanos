@@ -2167,6 +2167,11 @@ func (s *BucketStore) LabelValues(ctx context.Context, req *storepb.LabelValuesR
 				if err != nil {
 					return errors.Wrapf(err, "index header label values for block %s", b.meta.ULID)
 				}
+				// BinaryReader.LabelValues returns yoloStrings into the index-header mmap. Copy them
+				// before indexr.Close(), after which the block can be unmapped before gRPC marshals.
+				for i := range res {
+					res[i] = strings.Clone(res[i])
+				}
 
 				// Add the external label value as well.
 				if extLabelValue := b.extLset.Get(req.Label); extLabelValue != "" {
