@@ -25,6 +25,7 @@ We use *breaking :warning:* to mark changes that are not backward compatible (re
 
 ### Fixed
 
+- [#9210](https://github.com/thanos-io/thanos/pull/9210): Receive, Rule: Return `Canceled` or `DeadlineExceeded` instead of `Internal` when the TSDB returns a context error in `Series`, `LabelNames` or `LabelValues`.
 - [#9220](https://github.com/thanos-io/thanos/pull/9220): Rule: Keep `--restore-ignored-label` labels when they are explicitly required by `Select` matchers (such as static labels defined on an alerting rule) during stateless alert `for` state restoration.
 - [#9199](https://github.com/thanos-io/thanos/pull/9199): Rule: Respect `--query.only-prometheus-params` in stateless alert `for` state restoration queries (`NewPromClientsQueryable`).
 - [#9172](https://github.com/thanos-io/thanos/pull/9172): Query: Fix `Seek(t <= 0)` before the first `Next()` on `chunkSeriesIterator`, `lazyChunkSeriesIterator`, and `histogramResetDetector` returning `ValNone` prematurely when the underlying iterator initializes `t=0`.
@@ -50,6 +51,7 @@ We use *breaking :warning:* to mark changes that are not backward compatible (re
 
 ### Changed
 
+- [#9201](https://github.com/thanos-io/thanos/pull/9201): *: Update `github.com/prometheus/prometheus` to 1492150e5e7a. Rule: `__type__` and `__unit__` labels are now always removed from alerts, `ALERTS` and `ALERTS_FOR_STATE`, including labels set on a rule or group. *breaking :warning:* Alerts of one rule that differ only by these labels now have the same label set, and the rule evaluation fails with a duplicate alert label set error. Query: The Prometheus PromQL engine skips histogram buckets only for operations known not to need them, which fixes results of some histogram queries.
 - [#9156](https://github.com/thanos-io/thanos/pull/9156): Store: Reduce index-header memory by keeping the shortest separating prefix of each sampled postings offset value instead of a copy of the full value.
 - [#6099](https://github.com/thanos-io/thanos/issues/6099): Tracing: drop the noisiest INTERNAL spans (`proxy.series`, `proxy.label_names`, `proxy.label_values`, `bucket_store_block_series`, `send_rules_response`, `send_rule_group_response`) so distributed traces stay usable; gRPC CLIENT/SERVER spans remain.
 - [#8907](https://github.com/thanos-io/thanos/pull/8907): UI: Migrate the React app (`pkg/ui/react-app`) from npm to pnpm; contributors now need pnpm 11+ instead of npm to build the Web UI.

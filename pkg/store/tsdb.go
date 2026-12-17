@@ -384,7 +384,7 @@ func (s *TSDBStore) Series(r *storepb.SeriesRequest, seriesSrv storepb.Store_Ser
 
 	}
 	if err := set.Err(); err != nil {
-		return status.Error(codes.Internal, err.Error())
+		return queryError(err)
 	}
 	for _, w := range set.Warnings() {
 		if err := srv.Send(storepb.NewWarnSeriesResponse(w)); err != nil {
@@ -418,7 +418,7 @@ func (s *TSDBStore) LabelNames(ctx context.Context, r *storepb.LabelNamesRequest
 	}
 	res, _, err := q.LabelNames(ctx, hints, matchers...)
 	if err != nil {
-		return nil, status.Error(codes.Internal, err.Error())
+		return nil, queryError(err)
 	}
 	extLsetToRemove := map[string]struct{}{}
 	for _, lbl := range r.WithoutReplicaLabels {
@@ -490,7 +490,7 @@ func (s *TSDBStore) LabelValues(ctx context.Context, r *storepb.LabelValuesReque
 			return &storepb.LabelValuesResponse{Values: []string{val}}, nil
 		}
 		if err := set.Err(); err != nil {
-			return nil, status.Error(codes.Internal, err.Error())
+			return nil, queryError(err)
 		}
 		return &storepb.LabelValuesResponse{}, nil
 	}
@@ -500,7 +500,7 @@ func (s *TSDBStore) LabelValues(ctx context.Context, r *storepb.LabelValuesReque
 	}
 	res, _, err := q.LabelValues(ctx, r.Label, hints, matchers...)
 	if err != nil {
-		return nil, status.Error(codes.Internal, err.Error())
+		return nil, queryError(err)
 	}
 
 	// Label values can come from a postings table of a memory-mapped block which can be deleted during
@@ -513,4 +513,15 @@ func (s *TSDBStore) LabelValues(ctx context.Context, r *storepb.LabelValuesReque
 	}
 
 	return &storepb.LabelValuesResponse{Values: values}, nil
+}
+
+// queryError converts an error returned by a TSDB query to a gRPC status error.
+// The TSDB can return the context error itself, for example while it sorts
+// postings, so a canceled or timed out query keeps its gRPC code instead of
+// becoming Internal.
+func queryError(err error) error {
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return status.FromContextError(err).Err()
+	}
+	return status.Error(codes.Internal, err.Error())
 }
