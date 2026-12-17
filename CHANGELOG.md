@@ -12,6 +12,7 @@ We use *breaking :warning:* to mark changes that are not backward compatible (re
 
 ### Added
 
+- [#9213](https://github.com/thanos-io/thanos/pull/9213): Rule: Add `st-storage` option to `--enable-feature` in stateless Thanos Ruler to support Remote Write 2.0 `stateless-st` mode.
 - [#9200](https://github.com/thanos-io/thanos/pull/9200): Rule: Expose `RawExpr`, `FiredAt`, `toJson`, and `addDuration` in `--alert.query-template` for structured alert source URLs.
 - [#9172](https://github.com/thanos-io/thanos/pull/9172): *: Add end-to-end XOR2 float chunk encoding support across StoreAPI, Sidecar, Store Gateway, Query, Receive, Rule, and Compactor (`--tsdb.float-chunk-encoding` on Receive and Rule, `--compact.float-chunk-encoding` on Compactor). Upgrade all Queriers (and any other StoreAPI clients) before enabling `xor2` or uploading XOR2 blocks.
 - [#9086](https://github.com/thanos-io/thanos/pull/9086) Thanos Receive: Add `--tsdb.block-reload-interval` to configure the TSDB block reload and head-chunk memory-mapping interval.
@@ -48,7 +49,7 @@ We use *breaking :warning:* to mark changes that are not backward compatible (re
 
 ### Changed
 
-- [#9208](https://github.com/thanos-io/thanos/pull/9208): Build with Go 1.27.5 to fix Go standard library vulnerabilities, including GO-2026-6859, GO-2026-7037, GO-2026-7038, GO-2026-7039, GO-2026-7049, GO-2026-7051 and GO-2026-7052. Update the busybox base image SHAs, which are no longer available on quay.io.
+- [#9208](https://github.com/thanos-io/thanos/pull/9208): Build with Go 1.27.5 to fix Go standard library vulnerabilities, including GO-2026-6859, GO-2026-7037, GO-2026-7038, GO-2026-7039, GO-2026-7049, GO-2026-7051 and GO-2026-7052.
 - [#9156](https://github.com/thanos-io/thanos/pull/9156): Store: Reduce index-header memory by keeping the shortest separating prefix of each sampled postings offset value instead of a copy of the full value.
 - [#6099](https://github.com/thanos-io/thanos/issues/6099): Tracing: drop the noisiest INTERNAL spans (`proxy.series`, `proxy.label_names`, `proxy.label_values`, `bucket_store_block_series`, `send_rules_response`, `send_rule_group_response`) so distributed traces stay usable; gRPC CLIENT/SERVER spans remain.
 - [#8907](https://github.com/thanos-io/thanos/pull/8907): UI: Migrate the React app (`pkg/ui/react-app`) from npm to pnpm; contributors now need pnpm 11+ instead of npm to build the Web UI.

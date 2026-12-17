@@ -1,5 +1,5 @@
 # By default we pin to amd64 sha. Use make docker to automatically adjust for arm64 versions.
-ARG BASE_DOCKER_SHA="d3412f772be30402dfdb73aa851df04685c3212a64145f4fc3efed8ed6b060e2"
+ARG BASE_DOCKER_SHA="848b075770d73658e0786d4923e1f247335b3e99837170395da8b2a4141ba5c2"
 FROM golang:1.27.5-alpine3.24 as builder
 
 WORKDIR $GOPATH/src/github.com/thanos-io/thanos
