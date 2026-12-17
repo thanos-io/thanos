@@ -100,6 +100,7 @@ type storeConfig struct {
 	reqLogConfig                  *extflag.PathOrContent
 	lazyIndexReaderEnabled        bool
 	lazyIndexReaderIdleTimeout    time.Duration
+	sampledIndexHeader            bool
 	lazyExpandedPostingsEnabled   bool
 	postingGroupMaxKeySeriesRatio float64
 
@@ -202,6 +203,9 @@ func (sc *storeConfig) registerFlag(cmd extkingpin.FlagClause) {
 
 	cmd.Flag("store.index-header-lazy-reader-idle-timeout", "If index-header lazy reader is enabled and this idle timeout setting is > 0, memory map-ed index-headers will be automatically released after 'idle timeout' inactivity.").
 		Hidden().Default("5m").DurationVar(&sc.lazyIndexReaderIdleTimeout)
+
+	cmd.Flag("store.enable-sampled-index-header", "Experimental. If true, Store Gateway writes the in-memory samples of each local index-header to a sampled index-header file next to it, and loads them from that file when the index-header is opened again (for example after a restart or when the lazy reader reloads it) instead of walking the index-header's symbols and postings offset tables. The full index-header is still kept and used for lookups. The file is a local cache and is rebuilt when it is missing or does not match.").
+		Default("false").BoolVar(&sc.sampledIndexHeader)
 
 	cmd.Flag("store.enable-lazy-expanded-postings", "If true, Store Gateway will estimate postings size and try to lazily expand postings if it downloads less data than expanding all postings.").
 		Default("false").BoolVar(&sc.lazyExpandedPostingsEnabled)
@@ -457,6 +461,7 @@ func runStore(
 		store.WithIndexHeaderLazyDownloadStrategy(
 			indexheader.IndexHeaderLazyDownloadStrategy(conf.indexHeaderLazyDownloadStrategy).StrategyToDownloadFunc(),
 		),
+		store.WithSampledIndexHeader(conf.sampledIndexHeader),
 	}
 
 	if conf.debugLogging {

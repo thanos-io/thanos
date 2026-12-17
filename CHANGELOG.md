@@ -12,6 +12,7 @@ We use *breaking :warning:* to mark changes that are not backward compatible (re
 
 ### Added
 
+- [#9214](https://github.com/thanos-io/thanos/pull/9214): Store: Add experimental `--store.enable-sampled-index-header` flag. When enabled, the Store Gateway writes the in-memory samples of each local index-header to a sampled index-header file, `index-header.sampled`, next to it, so that opening the index-header again after a restart or a lazy reader reload does not walk its symbols and postings offset tables. Adds the `thanos_bucket_store_indexheader_sampled_load_total` and `thanos_bucket_store_indexheader_sampled_write_total` metrics.
 - [#9213](https://github.com/thanos-io/thanos/pull/9213): Rule: Add `st-storage` option to `--enable-feature` in stateless Thanos Ruler to support Remote Write 2.0 `stateless-st` mode.
 - [#9200](https://github.com/thanos-io/thanos/pull/9200): Rule: Expose `RawExpr`, `FiredAt`, `toJson`, and `addDuration` in `--alert.query-template` for structured alert source URLs.
 - [#9172](https://github.com/thanos-io/thanos/pull/9172): *: Add end-to-end XOR2 float chunk encoding support across StoreAPI, Sidecar, Store Gateway, Query, Receive, Rule, and Compactor (`--tsdb.float-chunk-encoding` on Receive and Rule, `--compact.float-chunk-encoding` on Compactor). Upgrade all Queriers (and any other StoreAPI clients) before enabling `xor2` or uploading XOR2 blocks.

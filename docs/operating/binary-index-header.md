@@ -68,3 +68,13 @@ The Store Gateway stores each block's index-header on the local disk and loads i
 Given an index-header, the Store Gateway does **not** fully load the entire content in memory, but it only loads 1/32 of postings offsets. At query time, postings offsets are then looked up both from memory (1/32 offsets) and from the mmap-ed index-header files, which could hit the disk or not whether the requested file block has been cached by the OS.
 
 The trade-off picked by this optimization technique allows to significantly reduce the Store Gateway memory utilization while increasing CPU and disk read OPS. The Store Gateway has a hidden CLI flag `--store.index-header-posting-offsets-in-mem-sampling` to control the ratio of postings offsets loaded into memory; larger values will lower memory usage and increase CPU and disk read OPS, while lower values will increase memory and lower CPU and disk read OPS. A value of `1` will keep all in memory.
+
+## Sampled index-header
+
+Every time an index-header is opened (on startup, and on each reload when the lazy reader is enabled) the Store Gateway reads the index-header's whole symbols and postings offset tables to build the in-memory samples described above. On large blocks this read dominates the time to open the index-header.
+
+The experimental `--store.enable-sampled-index-header` flag makes the Store Gateway write these samples to a sampled index-header file, `index-header.sampled`, next to the index-header after building them, and load them from that file the next time the same index-header is opened. The sampled index-header does not replace the index-header: lookups still read the full index-header. The file is about 1% of the index-header size or less.
+
+The file is a local cache: it is never uploaded to the object storage. It is bound to the index-header it was built from (file size and TOC checksum), to the postings offset sampling value and to the symbols sampling factor, and is protected by a CRC32 checksum. When it is missing or does not match, the Store Gateway walks the tables as without the flag and rewrites the file. Index-headers of blocks with index format V1 do not use it.
+
+The `thanos_bucket_store_indexheader_sampled_load_total{result}` metric counts loads by result (`hit`, `not_found`, `invalid`, `read_error`), and `thanos_bucket_store_indexheader_sampled_write_total{result}` counts writes (`success`, `failure`). A failed write does not fail the load; the next load walks the tables again.

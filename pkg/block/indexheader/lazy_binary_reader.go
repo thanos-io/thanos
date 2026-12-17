@@ -87,6 +87,8 @@ type LazyBinaryReader struct {
 
 	// If true, index header will be downloaded at query time rather than initialization time.
 	lazyDownload bool
+
+	binaryReaderOpts []BinaryReaderOption
 }
 
 // NewLazyBinaryReader makes a new LazyBinaryReader. If the index-header does not exist
@@ -104,6 +106,7 @@ func NewLazyBinaryReader(
 	binaryReaderMetrics *BinaryReaderMetrics,
 	onClosed func(*LazyBinaryReader),
 	lazyDownload bool,
+	binaryReaderOpts ...BinaryReaderOption,
 ) (*LazyBinaryReader, error) {
 	if dir != "" && !lazyDownload {
 		indexHeaderFile := filepath.Join(dir, id.String(), block.IndexHeaderFilename)
@@ -136,6 +139,7 @@ func NewLazyBinaryReader(
 		usedAt:                      atomic.NewInt64(time.Now().UnixNano()),
 		onClosed:                    onClosed,
 		lazyDownload:                lazyDownload,
+		binaryReaderOpts:            binaryReaderOpts,
 	}, nil
 }
 
@@ -266,7 +270,7 @@ func (r *LazyBinaryReader) load() (returnErr error) {
 	r.metrics.loadCount.Inc()
 	startTime := time.Now()
 
-	reader, err := NewBinaryReader(r.ctx, r.logger, r.bkt, r.dir, r.id, r.postingOffsetsInMemSampling, r.binaryReaderMetrics)
+	reader, err := NewBinaryReader(r.ctx, r.logger, r.bkt, r.dir, r.id, r.postingOffsetsInMemSampling, r.binaryReaderMetrics, r.binaryReaderOpts...)
 	if err != nil {
 		r.metrics.loadFailedCount.Inc()
 		r.readerErr = err
