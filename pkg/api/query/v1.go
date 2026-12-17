@@ -1440,9 +1440,7 @@ func NewAlertsHandler(client rules.UnaryClient, enablePartialResponse bool) func
 			return nil, nil, &api.ApiError{Typ: api.ErrorInternal, Err: errors.Errorf("error retrieving rules: %v", err)}, func() {}
 		}
 
-		var resp struct {
-			Alerts []*rulespb.AlertInstance `json:"alerts"`
-		}
+		resp := &rulespb.Alerts{}
 		for _, g := range groups.Groups {
 			for _, r := range g.Rules {
 				a := r.GetAlert()
