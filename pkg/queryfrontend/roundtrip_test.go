@@ -684,6 +684,11 @@ func TestRoundTripLabelsCacheMiddleware(t *testing.T) {
 		Label: "bar",
 	}
 
+	partialLabelNames := *testRequest
+	partialLabelNames.PartialResponse = true
+	partialLabelValues := *testLabelValuesRequestFoo
+	partialLabelValues.PartialResponse = true
+
 	cacheConf := &queryrange.ResultsCacheConfig{
 		CacheConfig: cortexcache.Config{
 			EnableFifoCache: true,
@@ -745,6 +750,9 @@ func TestRoundTripLabelsCacheMiddleware(t *testing.T) {
 			},
 			expected: 8,
 		},
+		{name: "partial label names use a separate entry", req: &partialLabelNames, expected: 9},
+		{name: "partial label values use a separate entry", req: &partialLabelValues, expected: 10},
+		{name: "repeated partial label values use cache", req: &partialLabelValues, expected: 10},
 	} {
 		if !t.Run(tc.name, func(t *testing.T) {
 			ctx := user.InjectOrgID(context.Background(), "1")
