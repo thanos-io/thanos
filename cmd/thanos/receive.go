@@ -231,9 +231,9 @@ func runReceive(
 		}
 	}
 
-	relabelConfig, err := conf.relabelCfg.RelabelConfig(nil)
+	relabeller, err := receive.NewRelabeller(conf.relabelCfg.PathOrContent, reg, log.With(logger, "component", "receive-relabeller"), conf.relabelConfigReloadTimer)
 	if err != nil {
-		return errors.Wrap(err, "get relabel configuration")
+		return errors.Wrap(err, "creating relabeller")
 	}
 
 	var cache = storecache.NoopMatchersCache
@@ -290,7 +290,7 @@ func runReceive(
 		DefaultTenantID:      conf.defaultTenantID,
 		ReplicaHeader:        conf.replicaHeader,
 		ReplicationFactor:    conf.replicationFactor,
-		RelabelConfigs:       relabelConfig,
+		Relabeller:           relabeller,
 		ReceiverMode:         receiveMode,
 		Tracer:               tracer,
 		TLSConfig:            rwTLSConfig,
@@ -552,6 +552,22 @@ func runReceive(
 			g.Add(func() error {
 				level.Debug(logger).Log("msg", "limits config initialized with file watcher.")
 				if err := limiter.StartConfigReloader(ctx); err != nil {
+					return err
+				}
+				<-ctx.Done()
+				return nil
+			}, func(err error) {
+				cancel()
+			})
+		}
+	}
+
+	{
+		if relabeller.CanReload() {
+			ctx, cancel := context.WithCancel(context.Background())
+			g.Add(func() error {
+				level.Debug(logger).Log("msg", "relabel config initialized with file watcher.")
+				if err := relabeller.StartConfigReloader(ctx); err != nil {
 					return err
 				}
 				<-ctx.Done()
@@ -954,9 +970,10 @@ type receiveConfig struct {
 	reqLogConfig *extflag.PathOrContent
 	relabelCfg   *relabelCfg
 
-	writeLimitsConfig       *extflag.PathOrContent
-	storeRateLimits         store.SeriesSelectLimits
-	limitsConfigReloadTimer time.Duration
+	writeLimitsConfig        *extflag.PathOrContent
+	storeRateLimits          store.SeriesSelectLimits
+	limitsConfigReloadTimer  time.Duration
+	relabelConfigReloadTimer time.Duration
 
 	asyncForwardWorkerCount uint
 
@@ -1154,6 +1171,8 @@ func (rc *receiveConfig) registerFlag(cmd extkingpin.FlagClause) {
 	rc.writeLimitsConfig = extflag.RegisterPathOrContent(cmd, "receive.limits-config", "YAML file that contains limit configuration.", extflag.WithEnvSubstitution(), extflag.WithHidden())
 	cmd.Flag("receive.limits-config-reload-timer", "Minimum amount of time to pass for the limit configuration to be reloaded. Helps to avoid excessive reloads.").
 		Default("1s").Hidden().DurationVar(&rc.limitsConfigReloadTimer)
+	cmd.Flag("receive.relabel-config-reload-timer", "Minimum amount of time to pass for the relabel configuration to be reloaded. Helps to avoid excessive reloads.").
+		Default("1s").Hidden().DurationVar(&rc.relabelConfigReloadTimer)
 
 	cmd.Flag("receive.otlp-enable-target-info", "Enables target information in OTLP metrics ingested by Receive. If enabled, it converts the resource to the target info metric").Default("true").BoolVar(&rc.otlpEnableTargetInfo)
 	cmd.Flag("receive.otlp-promote-resource-attributes", "(Repeatable) Resource attributes to include in OTLP metrics ingested by Receive.").Default("").StringsVar(&rc.otlpResourceAttributes)

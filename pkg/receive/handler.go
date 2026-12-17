@@ -128,6 +128,7 @@ type Options struct {
 	MaxBackoff              time.Duration
 	MaxArtificialDelay      time.Duration
 	RelabelConfigs          []*relabel.Config
+	Relabeller              *Relabeller // When set, takes precedence over RelabelConfigs; reloadable at runtime.
 	TSDBStats               TSDBStats
 	Limiter                 *Limiter
 	AsyncForwardWorkerCount uint
@@ -1511,14 +1512,18 @@ func (h *Handler) RemoteWrite(ctx context.Context, r *storepb.WriteRequest) (*st
 
 // relabel relabels the time series labels in the remote write request.
 func (h *Handler) relabel(wreq *prompb.WriteRequest) {
-	if len(h.options.RelabelConfigs) == 0 {
+	relabelConfigs := h.options.RelabelConfigs
+	if h.options.Relabeller != nil {
+		relabelConfigs = h.options.Relabeller.Configs()
+	}
+	if len(relabelConfigs) == 0 {
 		return
 	}
 	timeSeries := make([]prompb.TimeSeries, 0, len(wreq.Timeseries))
 	lb := labels.NewBuilder(labels.EmptyLabels())
 	for _, ts := range wreq.Timeseries {
 		lb.Reset(labelpb.ZLabelsToPromLabels(ts.Labels))
-		if !relabel.ProcessBuilder(lb, h.options.RelabelConfigs...) {
+		if !relabel.ProcessBuilder(lb, relabelConfigs...) {
 			continue
 		}
 		ts.Labels = labelpb.ZLabelsFromPromLabels(lb.Labels())

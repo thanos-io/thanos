@@ -12,6 +12,7 @@ We use *breaking :warning:* to mark changes that are not backward compatible (re
 
 ### Added
 
+- [#5398](https://github.com/thanos-io/thanos/issues/5398): Receive: Reload the `--receive.relabel-config-file` relabeling configuration automatically when the file changes, without restarting the receiver. Reload attempts are exposed via `thanos_receive_relabel_config_reload_total`, `thanos_receive_relabel_config_reload_err_total` and `thanos_receive_relabel_config_last_reload_success_timestamp_seconds`; a failed reload keeps the previous configuration in effect.
 - [#9213](https://github.com/thanos-io/thanos/pull/9213): Rule: Add `st-storage` option to `--enable-feature` in stateless Thanos Ruler to support Remote Write 2.0 `stateless-st` mode.
 - [#9200](https://github.com/thanos-io/thanos/pull/9200): Rule: Expose `RawExpr`, `FiredAt`, `toJson`, and `addDuration` in `--alert.query-template` for structured alert source URLs.
 - [#9172](https://github.com/thanos-io/thanos/pull/9172): *: Add end-to-end XOR2 float chunk encoding support across StoreAPI, Sidecar, Store Gateway, Query, Receive, Rule, and Compactor (`--tsdb.float-chunk-encoding` on Receive and Rule, `--compact.float-chunk-encoding` on Compactor). Upgrade all Queriers (and any other StoreAPI clients) before enabling `xor2` or uploading XOR2 blocks.
