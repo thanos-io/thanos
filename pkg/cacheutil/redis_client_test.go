@@ -13,6 +13,9 @@ import (
 	"github.com/efficientgo/core/testutil"
 	"github.com/go-kit/log"
 	"github.com/prometheus/client_golang/prometheus"
+	prom_testutil "github.com/prometheus/client_golang/prometheus/testutil"
+
+	"github.com/thanos-io/thanos/pkg/model"
 )
 
 func TestRedisClient(t *testing.T) {
@@ -304,4 +307,134 @@ func TestMultipleRedisClient(t *testing.T) {
 	cl, err = NewRedisClientWithConfig(logger, "test2", cfg, reg)
 	testutil.Ok(t, err)
 	t.Cleanup(cl.Stop)
+}
+
+func TestRedisClient_MaxItemSize(t *testing.T) {
+	t.Run("parse config", func(t *testing.T) {
+		defaultCfg, err := parseRedisClientConfig([]byte(`addr: "localhost:6379"`))
+		testutil.Ok(t, err)
+		testutil.Equals(t, model.Bytes(0), defaultCfg.MaxItemSize)
+
+		customCfg, err := parseRedisClientConfig([]byte("addr: \"localhost:6379\"\nmax_item_size: 1MiB\n"))
+		testutil.Ok(t, err)
+		testutil.Equals(t, model.Bytes(1024*1024), customCfg.MaxItemSize)
+	})
+
+	t.Run("SetAsync", func(t *testing.T) {
+		s, err := miniredis.Run()
+		testutil.Ok(t, err)
+		t.Cleanup(s.Close)
+
+		cfg := DefaultRedisClientConfig
+		cfg.Addr = s.Addr()
+		cfg.MaxItemSize = model.Bytes(10)
+
+		reg := prometheus.NewRegistry()
+		cl, err := NewRedisClientWithConfig(log.NewNopLogger(), "test-max-item-size-async", cfg, reg)
+		testutil.Ok(t, err)
+		t.Cleanup(cl.Stop)
+
+		smallVal := []byte("12345")
+		exactVal := []byte("0123456789")
+		oversizedVal := []byte("01234567890")
+
+		testutil.Ok(t, cl.SetAsync("oversized", oversizedVal, time.Minute))
+		testutil.Ok(t, cl.SetAsync("small", smallVal, time.Minute))
+		testutil.Ok(t, cl.SetAsync("exact", exactVal, time.Minute))
+
+		ctx := context.Background()
+		deadline := time.Now().Add(2 * time.Second)
+		var got map[string][]byte
+		for time.Now().Before(deadline) {
+			got = cl.GetMulti(ctx, []string{"small", "exact", "oversized"})
+			if len(got) == 2 {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+
+		testutil.Equals(t, smallVal, got["small"])
+		testutil.Equals(t, exactVal, got["exact"])
+		testutil.Equals(t, 0, len(got["oversized"]))
+		testutil.Assert(t, !s.Exists("oversized"), "oversized item should not exist in redis")
+		testutil.Equals(t, 1.0, prom_testutil.ToFloat64(cl.skipped.WithLabelValues(opSet, reasonMaxItemSize)))
+	})
+
+	t.Run("SetMulti", func(t *testing.T) {
+		s, err := miniredis.Run()
+		testutil.Ok(t, err)
+		t.Cleanup(s.Close)
+
+		cfg := DefaultRedisClientConfig
+		cfg.Addr = s.Addr()
+		cfg.MaxItemSize = model.Bytes(10)
+
+		reg := prometheus.NewRegistry()
+		cl, err := NewRedisClientWithConfig(log.NewNopLogger(), "test-max-item-size-multi", cfg, reg)
+		testutil.Ok(t, err)
+		t.Cleanup(cl.Stop)
+
+		smallVal := []byte("12345")
+		exactVal := []byte("0123456789")
+		cl.SetMulti(map[string][]byte{
+			"small": smallVal,
+			"exact": exactVal,
+			"big1":  make([]byte, 11),
+			"big2":  make([]byte, 20),
+		}, time.Minute)
+
+		ctx := context.Background()
+		got := cl.GetMulti(ctx, []string{"small", "exact", "big1", "big2"})
+		testutil.Equals(t, smallVal, got["small"])
+		testutil.Equals(t, exactVal, got["exact"])
+		testutil.Equals(t, 0, len(got["big1"]))
+		testutil.Equals(t, 0, len(got["big2"]))
+		testutil.Equals(t, 2.0, prom_testutil.ToFloat64(cl.skipped.WithLabelValues(opSetMulti, reasonMaxItemSize)))
+
+		cl.SetMulti(map[string][]byte{
+			"big3": make([]byte, 15),
+		}, time.Minute)
+		gotAllSkipped := cl.GetMulti(ctx, []string{"big3"})
+		testutil.Equals(t, 0, len(gotAllSkipped))
+		testutil.Equals(t, 3.0, prom_testutil.ToFloat64(cl.skipped.WithLabelValues(opSetMulti, reasonMaxItemSize)))
+	})
+
+	t.Run("unlimited when 0", func(t *testing.T) {
+		s, err := miniredis.Run()
+		testutil.Ok(t, err)
+		t.Cleanup(s.Close)
+
+		cfg := DefaultRedisClientConfig
+		cfg.Addr = s.Addr()
+		testutil.Equals(t, model.Bytes(0), cfg.MaxItemSize)
+
+		reg := prometheus.NewRegistry()
+		cl, err := NewRedisClientWithConfig(log.NewNopLogger(), "test-max-item-size-unlimited", cfg, reg)
+		testutil.Ok(t, err)
+		t.Cleanup(cl.Stop)
+
+		largeVal := make([]byte, 2048)
+		for i := range largeVal {
+			largeVal[i] = byte(i)
+		}
+
+		testutil.Ok(t, cl.SetAsync("async-large", largeVal, time.Minute))
+		cl.SetMulti(map[string][]byte{"multi-large": largeVal}, time.Minute)
+
+		ctx := context.Background()
+		deadline := time.Now().Add(2 * time.Second)
+		var got map[string][]byte
+		for time.Now().Before(deadline) {
+			got = cl.GetMulti(ctx, []string{"async-large", "multi-large"})
+			if len(got) == 2 {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+
+		testutil.Equals(t, largeVal, got["async-large"])
+		testutil.Equals(t, largeVal, got["multi-large"])
+		testutil.Equals(t, 0.0, prom_testutil.ToFloat64(cl.skipped.WithLabelValues(opSet, reasonMaxItemSize)))
+		testutil.Equals(t, 0.0, prom_testutil.ToFloat64(cl.skipped.WithLabelValues(opSetMulti, reasonMaxItemSize)))
+	})
 }
