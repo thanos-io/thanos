@@ -1590,6 +1590,19 @@ func TestFilterMigratedBlocksByDayCoverage(t *testing.T) {
 		testutil.Equals(t, map[ulid.ULID]struct{}{}, filterMigratedBlocksByDayCoverage(migrated, metas))
 	})
 
+	t.Run("days after the end of the latest-starting block are still checked", func(t *testing.T) {
+		// ULID(2) is the only block that reaches day 1, and it covers that day by itself.
+		// It is neither the first nor the last block by MinTime: ULID(3) starts later but
+		// ends early on day 0.
+		migrated := map[ulid.ULID]struct{}{ULID(1): {}, ULID(2): {}, ULID(3): {}}
+		metas := map[ulid.ULID]*metadata.Meta{
+			ULID(1): makeMeta(0, msPerDay/8),
+			ULID(2): makeMeta(msPerDay/8, 2*msPerDay),
+			ULID(3): makeMeta(msPerDay/4, msPerDay/2),
+		}
+		testutil.Equals(t, map[ulid.ULID]struct{}{ULID(1): {}, ULID(2): {}, ULID(3): {}}, filterMigratedBlocksByDayCoverage(migrated, metas))
+	})
+
 	t.Run("typical prod scenario", func(t *testing.T) {
 		migrated := map[ulid.ULID]struct{}{ULID(1): {}, ULID(2): {}}
 		metas := map[ulid.ULID]*metadata.Meta{
