@@ -8,11 +8,58 @@ local g = import '../lib/thanos-grafana-builder/builder.libsonnet';
     dashboard:: {
       selector: std.join(', ', thanos.dashboard.selector + ['job=~"$job"']),
       dimensions: std.join(', ', thanos.dashboard.dimensions + ['job']),
+      // Window of the Status row: the last value seen in it is shown, so a compactor run as a
+      // job (without --wait) keeps its status between runs.
+      statusWindow: '1h',
     },
   },
   grafanaDashboards+:: {
     [if thanos.compact != null then 'compact.json']:
       g.dashboard(thanos.compact.title)
+      .addRow(
+        g.row('Status')
+        .addPanel(
+          g.panel(
+            'Halted',
+            'Shows 1 when the compactor has halted on a critical error and stopped compacting.'
+          ) +
+          g.queryPanel(
+            'max by (%(dimensions)s) (max_over_time(thanos_compact_halted{%(selector)s}[%(statusWindow)s]))' % thanos.compact.dashboard,
+            'halted {{job}}'
+          )
+        )
+        .addPanel(
+          g.panel(
+            'Time Since Last Upload',
+            'Shows the time since the compactor last uploaded a block (compacted or downsampled) to the bucket.'
+          ) +
+          g.queryPanel(
+            'time() - max by (%(dimensions)s) (max_over_time(thanos_objstore_bucket_last_successful_upload_time{%(selector)s}[%(statusWindow)s]))' % thanos.compact.dashboard,
+            'last upload {{job}}'
+          ) +
+          { yaxes: g.yaxes('s') }
+        )
+        .addPanel(
+          g.panel(
+            'Todo',
+            'Shows the planned work left: compactions, blocks to compact, blocks to downsample and blocks to delete.'
+          ) +
+          g.queryPanel(
+            [
+              'max by (%(dimensions)s) (last_over_time(thanos_compact_todo_compactions{%(selector)s}[%(statusWindow)s]))' % thanos.compact.dashboard,
+              'max by (%(dimensions)s) (last_over_time(thanos_compact_todo_compaction_blocks{%(selector)s}[%(statusWindow)s]))' % thanos.compact.dashboard,
+              'max by (%(dimensions)s) (last_over_time(thanos_compact_todo_downsample_blocks{%(selector)s}[%(statusWindow)s]))' % thanos.compact.dashboard,
+              'max by (%(dimensions)s) (last_over_time(thanos_compact_todo_deletion_blocks{%(selector)s}[%(statusWindow)s]))' % thanos.compact.dashboard,
+            ],
+            [
+              'compactions {{job}}',
+              'compaction blocks {{job}}',
+              'downsample blocks {{job}}',
+              'deletion blocks {{job}}',
+            ]
+          )
+        )
+      )
       .addRow(
         g.row('Group Compaction')
         .addPanel(
