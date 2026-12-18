@@ -5,6 +5,7 @@ package v1
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -21,6 +22,7 @@ import (
 
 	"github.com/prometheus/common/route"
 	"github.com/prometheus/prometheus/model/labels"
+	"github.com/prometheus/prometheus/tsdb"
 	"github.com/thanos-io/objstore"
 
 	"github.com/efficientgo/core/testutil"
@@ -187,4 +189,47 @@ func TestMarkBlockEndpoint(t *testing.T) {
 	file := path.Join(tmpDir, b1.String())
 	_, err = os.Stat(file)
 	testutil.Ok(t, err)
+}
+
+func TestBlocksEndpointReturnsSnapshot(t *testing.T) {
+	api := NewBlocksAPI(log.NewNopLogger(), true, "foo", nil, nil)
+
+	for _, tcase := range []struct {
+		name string
+
+		query url.Values
+		set   func([]metadata.Meta, error)
+	}{
+		{
+			name: "global view",
+			set:  api.SetGlobal,
+		},
+		{
+			name:  "loaded view",
+			query: url.Values{"view": []string{"loaded"}},
+			set:   api.SetLoaded,
+		},
+	} {
+		t.Run(tcase.name, func(t *testing.T) {
+			tcase.set([]metadata.Meta{{BlockMeta: tsdb.BlockMeta{ULID: ulid.MustNew(1, nil)}}}, nil)
+
+			req, err := http.NewRequest(http.MethodGet, "http://example.com?"+tcase.query.Encode(), nil)
+			testutil.Ok(t, err)
+
+			resp, _, apiErr, releaseResources := api.blocks(req)
+			defer releaseResources()
+			testutil.Assert(t, apiErr == nil, "unexpected error %v", apiErr)
+
+			before, err := json.Marshal(resp)
+			testutil.Ok(t, err)
+
+			// The response is marshaled after blocks returns and releases the lock,
+			// so a refresh of the blocks in the meantime must not change it.
+			tcase.set([]metadata.Meta{{BlockMeta: tsdb.BlockMeta{ULID: ulid.MustNew(2, nil)}}}, nil)
+
+			after, err := json.Marshal(resp)
+			testutil.Ok(t, err)
+			testutil.Equals(t, string(before), string(after))
+		})
+	}
 }
