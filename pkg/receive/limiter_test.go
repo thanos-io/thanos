@@ -13,6 +13,8 @@ import (
 
 	"github.com/efficientgo/core/testutil"
 	"github.com/go-kit/log"
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/thanos-io/thanos/pkg/gate"
 )
 
 func TestLimiter_StartConfigReloader(t *testing.T) {
@@ -99,4 +101,104 @@ func TestLimiter_CanReload(t *testing.T) {
 			}
 		})
 	}
+}
+
+func gatherMetricValue(t *testing.T, reg *prometheus.Registry, metricName string) (float64, bool) {
+	t.Helper()
+	mfs, err := reg.Gather()
+	testutil.Ok(t, err)
+	for _, mf := range mfs {
+		if mf.GetName() == metricName && len(mf.GetMetric()) > 0 {
+			m := mf.GetMetric()[0]
+			if m.GetCounter() != nil {
+				return m.GetCounter().GetValue(), true
+			}
+			if m.GetGauge() != nil {
+				return m.GetGauge().GetValue(), true
+			}
+		}
+	}
+	return 0, false
+}
+
+func TestLimiter_ReloadResetsWriteGateToNoop(t *testing.T) {
+	t.Parallel()
+
+	limitsPath := path.Join(t.TempDir(), "limits.yaml")
+	testutil.Ok(t, os.WriteFile(limitsPath, []byte("write:\n  global:\n    max_concurrency: 2\n"), 0666))
+
+	fc, err := extkingpin.NewStaticPathContent(limitsPath)
+	testutil.Ok(t, err)
+
+	reg := prometheus.NewRegistry()
+	limiter, err := NewLimiter(fc, reg, RouterIngestor, log.NewNopLogger(), 1*time.Second)
+	testutil.Ok(t, err)
+
+	testutil.Assert(t, limiter.WriteGate() != gate.NewNoop(), "expected active write gate when max_concurrency=2")
+	val, found := gatherMetricValue(t, reg, "thanos_receive_write_request_concurrent_gate_write_requests_max")
+	testutil.Assert(t, found && val == 2, "expected max_concurrency metric = 2")
+
+	testutil.Ok(t, fc.Rewrite([]byte("write:\n  global:\n    max_concurrency: 0\n")))
+	testutil.Ok(t, limiter.loadConfig())
+
+	testutil.Assert(t, limiter.WriteGate() == gate.NewNoop(), "expected noop write gate after reloading max_concurrency=0")
+	_, found = gatherMetricValue(t, reg, "thanos_receive_write_request_concurrent_gate_write_requests_max")
+	testutil.Assert(t, !found, "expected write gate metric to be unregistered after reset to noop")
+}
+
+func TestLimiter_ReloadResetsHeadSeriesLimiterToNoop(t *testing.T) {
+	t.Parallel()
+
+	limitsPath := path.Join(t.TempDir(), "limits.yaml")
+	testutil.Ok(t, os.WriteFile(limitsPath, []byte("write:\n  default:\n    head_series_limit: 100\n"), 0666))
+
+	fc, err := extkingpin.NewStaticPathContent(limitsPath)
+	testutil.Ok(t, err)
+
+	reg := prometheus.NewRegistry()
+	limiter, err := NewLimiter(fc, reg, RouterIngestor, log.NewNopLogger(), 1*time.Second)
+	testutil.Ok(t, err)
+
+	_, isNop := limiter.HeadSeriesLimiter().(*nopSeriesLimit)
+	testutil.Assert(t, !isNop, "expected active head series limiter when head_series_limit=100")
+
+	testutil.Ok(t, fc.Rewrite([]byte("write:\n  default:\n    head_series_limit: 0\n")))
+	testutil.Ok(t, limiter.loadConfig())
+
+	_, isNop = limiter.HeadSeriesLimiter().(*nopSeriesLimit)
+	testutil.Assert(t, isNop, "expected nopSeriesLimit after reloading head_series_limit=0")
+}
+
+func TestLimiter_FailedReloadIncrementsFailedCounter(t *testing.T) {
+	t.Parallel()
+
+	limitsPath := path.Join(t.TempDir(), "limits.yaml")
+	testutil.Ok(t, os.WriteFile(limitsPath, []byte("write:\n  global:\n    max_concurrency: 2\n"), 0666))
+
+	fc, err := extkingpin.NewStaticPathContent(limitsPath)
+	testutil.Ok(t, err)
+
+	reg := prometheus.NewRegistry()
+	limiter, err := NewLimiter(fc, reg, RouterIngestor, log.NewNopLogger(), 50*time.Millisecond)
+	testutil.Ok(t, err)
+
+	ctx := t.Context()
+	testutil.Ok(t, limiter.StartConfigReloader(ctx))
+
+	testutil.Ok(t, fc.Rewrite([]byte("write: [broken\n")))
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		errVal, errFound := gatherMetricValue(t, reg, "thanos_receive_limits_config_reload_err_total")
+		okVal, _ := gatherMetricValue(t, reg, "thanos_receive_limits_config_reload_total")
+		if errFound && errVal >= 1 {
+			testutil.Equals(t, float64(1), errVal)
+			testutil.Equals(t, float64(0), okVal)
+			return
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	errVal, _ := gatherMetricValue(t, reg, "thanos_receive_limits_config_reload_err_total")
+	okVal, _ := gatherMetricValue(t, reg, "thanos_receive_limits_config_reload_total")
+	t.Fatalf("expected failed reload counter=1 and reload counter=0, got err=%v ok=%v", errVal, okVal)
 }

@@ -28,6 +28,7 @@ type Limiter struct {
 	headSeriesLimiterMtx      sync.Mutex
 	headSeriesLimiter         headSeriesLimiter
 	writeGate                 gate.Gate
+	writeGateReg              *UnRegisterer
 	registerer                prometheus.Registerer
 	configPathOrContent       fileContent
 	logger                    log.Logger
@@ -76,6 +77,7 @@ func NewLimiter(configFile fileContent, reg prometheus.Registerer, r ReceiverMod
 
 	if reg != nil {
 		limiter.registerer = NewUnRegisterer(reg)
+		limiter.writeGateReg = NewUnRegisterer(limiter.registerer)
 		limiter.configReloadCounter = promauto.With(limiter.registerer).NewCounter(
 			prometheus.CounterOpts{
 				Namespace: "thanos",
@@ -117,11 +119,12 @@ func (l *Limiter) StartConfigReloader(ctx context.Context) error {
 	return extkingpin.PathContentReloader(ctx, l.configPathOrContent, l.logger, func() {
 		level.Info(l.logger).Log("msg", "reloading limit config")
 		if err := l.loadConfig(); err != nil {
-			if failedReload := l.configReloadCounter; failedReload != nil {
+			if failedReload := l.configReloadFailedCounter; failedReload != nil {
 				failedReload.Inc()
 			}
 			errMsg := fmt.Sprintf("error reloading tenant limits config from %s", l.configPathOrContent.Path())
 			level.Error(l.logger).Log("msg", errMsg, "err", err)
+			return
 		}
 		if reloadCounter := l.configReloadCounter; reloadCounter != nil {
 			reloadCounter.Inc()
@@ -148,14 +151,23 @@ func (l *Limiter) loadConfig() error {
 	defer l.Unlock()
 	maxWriteConcurrency := config.WriteLimits.GlobalLimits.MaxConcurrency
 	if maxWriteConcurrency > 0 {
+		writeGateReg := l.registerer
+		if l.writeGateReg != nil {
+			writeGateReg = l.writeGateReg
+		}
 		l.writeGate = gate.New(
 			extprom.WrapRegistererWithPrefix(
 				"thanos_receive_write_request_concurrent_",
-				l.registerer,
+				writeGateReg,
 			),
 			int(maxWriteConcurrency),
 			gate.WriteRequests,
 		)
+	} else {
+		if l.writeGateReg != nil {
+			l.writeGateReg.UnregisterAll()
+		}
+		l.writeGate = gate.NewNoop()
 	}
 	l.requestLimiter = newConfigRequestLimiter(
 		l.registerer,
@@ -175,6 +187,10 @@ func (l *Limiter) loadConfig() error {
 	if (l.receiverMode == RouterOnly || l.receiverMode == RouterIngestor) && seriesLimitIsActivated() {
 		l.headSeriesLimiterMtx.Lock()
 		l.headSeriesLimiter = NewHeadSeriesLimit(config.WriteLimits, l.registerer, l.logger)
+		l.headSeriesLimiterMtx.Unlock()
+	} else {
+		l.headSeriesLimiterMtx.Lock()
+		l.headSeriesLimiter = NewNopSeriesLimit()
 		l.headSeriesLimiterMtx.Unlock()
 	}
 	return nil
