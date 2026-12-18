@@ -57,6 +57,10 @@ http_requests_total`,
 			expression: `sum by (dst_label) (label_replace(metric, "dst_label", "$1", "src_label", "re"))`,
 		},
 		{
+			name:       "identity label_replace does not translate grouping inside the rename",
+			expression: `sum by (dst_label) (label_replace(sum by (dst_label) (metric), "dst_label", "$1", "src_label", "(.+)"))`,
+		},
+		{
 			name:       "aggregate by expression with label_join, sharding label is dynamic",
 			expression: `sum by (dst_label) (label_join(metric, "dst_label", ",", "src_label"))`,
 		},
@@ -162,6 +166,16 @@ sum by (container) (
 			shardingLabels: []string{"pod"},
 		},
 		{
+			name:           "aggregate by identity label_replace destination shards by source",
+			expression:     `sum by (dst_label) (label_replace(metric, "dst_label", "$1", "src_label", "(.+)"))`,
+			shardingLabels: []string{"src_label"},
+		},
+		{
+			name:           "aggregate by chained identity label_replace destination shards by original source",
+			expression:     `sum by (dst_label) (label_replace(label_replace(metric, "mid_label", "$1", "src_label", "(.+)"), "dst_label", "$1", "mid_label", "(.*)"))`,
+			shardingLabels: []string{"src_label"},
+		},
+		{
 			name:           "aggregate by expression with label_join, sharding label is not dynamic",
 			expression:     `sum by (pod) (label_join(metric, "dst_label", ",", "src_label"))`,
 			shardingLabels: []string{"pod"},
@@ -189,12 +203,12 @@ sum by (container) (
 		{
 			name:           "complex query with label_replace and nested aggregations",
 			expression:     `avg(label_replace(label_replace(avg(count_over_time(kube_pod_container_resource_requests{resource="memory", unit="byte", container!="",container!="POD", node!="", }[1h] )*avg_over_time(kube_pod_container_resource_requests{resource="memory", unit="byte", container!="",container!="POD", node!="", }[1h] )) by (namespace,container,pod,node,cluster_id) , "container_name","$1","container","(.+)"), "pod_name","$1","pod","(.+)")) by (namespace,container_name,pod_name,node,cluster_id)`,
-			shardingLabels: []string{"namespace", "node", "cluster_id"},
+			shardingLabels: []string{"namespace", "container", "pod", "node", "cluster_id"},
 		},
 		{
 			name:           "complex query with label_replace, nested aggregations and binary expressions",
 			expression:     `sort_desc(avg(label_replace(label_replace(label_replace(count_over_time(container_memory_working_set_bytes{container!="", container!="POD", instance!="", }[1h] ), "node", "$1", "instance", "(.+)"), "container_name", "$1", "container", "(.+)"), "pod_name", "$1", "pod", "(.+)")*label_replace(label_replace(label_replace(avg_over_time(container_memory_working_set_bytes{container!="", container!="POD", instance!="", }[1h] ), "node", "$1", "instance", "(.+)"), "container_name", "$1", "container", "(.+)"), "pod_name", "$1", "pod", "(.+)")) by (namespace, container_name, pod_name, node, cluster_id))`,
-			shardingLabels: []string{"namespace", "cluster_id"},
+			shardingLabels: []string{"namespace", "container", "pod", "instance", "cluster_id"},
 		},
 		{
 			name:           "sum by le without histogram_quantile",
