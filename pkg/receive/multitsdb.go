@@ -1241,6 +1241,7 @@ func (u *UnRegisterer) UnregisterAll() {
 	for _, c := range u.collectors {
 		u.innerReg.Unregister(c)
 	}
+	u.collectors = nil
 }
 
 // Register registers the given collector. If it's already registered, it will
