@@ -63,6 +63,8 @@ local utils = import '../lib/utils.libsonnet';
             label=level,
             refresh=1,
             sort=2,
+            includeAll=thanos.dashboard.targetGroupsMultiSelect,
+            multi=thanos.dashboard.targetGroupsMultiSelect,
           )
           for level in std.objectFields(thanos.targetGroups)
         ],
