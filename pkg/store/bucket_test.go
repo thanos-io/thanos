@@ -36,6 +36,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
 	promtest "github.com/prometheus/client_golang/prometheus/testutil"
+	"github.com/prometheus/prometheus/model/histogram"
 	"github.com/prometheus/prometheus/model/labels"
 	"github.com/prometheus/prometheus/model/relabel"
 	"github.com/prometheus/prometheus/model/timestamp"
@@ -4253,6 +4254,20 @@ func (c *mockBlockLifecycleCallback) PreAdd(meta metadata.Meta) error {
 		return fmt.Errorf("don't add")
 	}
 	return nil
+}
+
+func TestPopulateChunk_HistogramST(t *testing.T) {
+	c := chunkenc.NewHistogramSTChunk()
+	app, err := c.Appender()
+	testutil.Ok(t, err)
+	_, _, _, err = app.AppendHistogram(nil, 1000, 2000, &histogram.Histogram{Count: 1, ZeroCount: 1}, false)
+	testutil.Ok(t, err)
+
+	var out storepb.AggrChunk
+	err = populateChunk(&out, c, nil, func(b []byte) ([]byte, error) { return b, nil }, false)
+	testutil.Ok(t, err)
+	testutil.Equals(t, storepb.Chunk_HISTOGRAM_ST, out.Raw.Type)
+	testutil.Equals(t, c.Bytes(), out.Raw.Data)
 }
 
 func TestBucketStore_Series_XOR2(t *testing.T) {
