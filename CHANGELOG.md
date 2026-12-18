@@ -14,6 +14,7 @@ We use *breaking :warning:* to mark changes that are not backward compatible (re
 
 - [#9213](https://github.com/thanos-io/thanos/pull/9213): Rule: Add `st-storage` option to `--enable-feature` in stateless Thanos Ruler to support Remote Write 2.0 `stateless-st` mode.
 - [#9200](https://github.com/thanos-io/thanos/pull/9200): Rule: Expose `RawExpr`, `FiredAt`, `toJson`, and `addDuration` in `--alert.query-template` for structured alert source URLs.
+- [#9148](https://github.com/thanos-io/thanos/pull/9148) Sidecar: LabelValues() requests for external labels only checks for metric existence.
 - [#9172](https://github.com/thanos-io/thanos/pull/9172): *: Add end-to-end XOR2 float chunk encoding support across StoreAPI, Sidecar, Store Gateway, Query, Receive, Rule, and Compactor (`--tsdb.float-chunk-encoding` on Receive and Rule, `--compact.float-chunk-encoding` on Compactor). Upgrade all Queriers (and any other StoreAPI clients) before enabling `xor2` or uploading XOR2 blocks.
 - [#9086](https://github.com/thanos-io/thanos/pull/9086) Thanos Receive: Add `--tsdb.block-reload-interval` to configure the TSDB block reload and head-chunk memory-mapping interval.
 - [#9059](https://github.com/thanos-io/thanos/issues/9059) Store: Add `thanos_bucket_store_chunk_pool_used_bytes` and `thanos_bucket_store_chunk_pool_max_bytes` gauges for the chunk pool.
