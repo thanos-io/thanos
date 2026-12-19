@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/efficientgo/core/testutil"
+	"github.com/go-kit/log"
 	"github.com/thanos-io/thanos/internal/cortex/chunk/cache"
 	"github.com/thanos-io/thanos/internal/cortex/querier/queryrange"
 )
@@ -105,6 +106,45 @@ func TestConfig_Validate(t *testing.T) {
 				testutil.Ok(t, err)
 				fmt.Println(err)
 			}
+		})
+	}
+}
+
+func TestNewCacheConfigRejectsNegativeValues(t *testing.T) {
+	testCases := []struct {
+		name string
+		yaml string
+	}{
+		{
+			name: "in-memory negative validity",
+			yaml: "type: IN-MEMORY\nconfig:\n  max_size_items: 100\n  validity: -1h\n",
+		},
+		{
+			name: "in-memory negative max_size_items",
+			yaml: "type: IN-MEMORY\nconfig:\n  max_size_items: -100\n  validity: 1h\n",
+		},
+		{
+			name: "memcached negative expiration",
+			yaml: "type: MEMCACHED\nconfig:\n  addresses: [localhost:11211]\n  expiration: -1h\n",
+		},
+		{
+			name: "memcached negative max_async_buffer_size",
+			yaml: "type: MEMCACHED\nconfig:\n  addresses: [localhost:11211]\n  max_async_buffer_size: -100\n",
+		},
+		{
+			name: "redis negative max_set_multi_concurrency",
+			yaml: "type: REDIS\nconfig:\n  addr: localhost:6379\n  max_set_multi_concurrency: -100\n",
+		},
+		{
+			name: "redis negative set_multi_batch_size",
+			yaml: "type: REDIS\nconfig:\n  addr: localhost:6379\n  set_multi_batch_size: -100\n",
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := NewCacheConfig(log.NewNopLogger(), []byte(tc.yaml))
+			testutil.NotOk(t, err)
 		})
 	}
 }
