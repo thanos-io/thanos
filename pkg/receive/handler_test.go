@@ -2125,45 +2125,62 @@ func TestHandlerEarlyStop(t *testing.T) {
 
 // synctest.Test controls fake time so t.Parallel() is not used.
 func TestHandlerShutdownWaitsForInFlightRequests(t *testing.T) {
-	const (
-		gracePeriod = 5 * time.Second
-		requestTime = 10 * time.Second
-	)
+	const gracePeriod = 5 * time.Second
 
-	synctest.Test(t, func(t *testing.T) {
-		h := NewHandler(nil, &Options{})
-		handlerDone := make(chan struct{})
-		h.router.Get("/slow", func(w http.ResponseWriter, _ *http.Request) {
-			defer close(handlerDone)
-			time.Sleep(requestTime)
-			w.WriteHeader(http.StatusOK)
+	for _, tc := range []struct {
+		name        string
+		requestTime time.Duration
+		expErr      bool
+	}{
+		{name: "request finishes", requestTime: 2 * time.Second},
+		{name: "request is cut off", requestTime: 10 * time.Second, expErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				h := NewHandler(nil, &Options{})
+				handlerDone := make(chan struct{})
+				h.router.Get("/slow", func(w http.ResponseWriter, _ *http.Request) {
+					defer close(handlerDone)
+					time.Sleep(tc.requestTime)
+					w.WriteHeader(http.StatusOK)
+				})
+
+				listener := bufconn.Listen(1024)
+				serveErr := make(chan error, 1)
+				go func() { serveErr <- h.httpSrv.Serve(listener) }()
+
+				client := &http.Client{Transport: &http.Transport{
+					DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) { return listener.DialContext(ctx) },
+				}}
+				respErr := make(chan error, 1)
+				go func() {
+					resp, err := client.Get("http://receive/slow")
+					if err == nil {
+						_ = resp.Body.Close()
+						if resp.StatusCode != http.StatusOK {
+							err = errors.New(resp.Status)
+						}
+					}
+					respErr <- err
+				}()
+				synctest.Wait()
+
+				start := time.Now()
+				h.Shutdown(gracePeriod, nil)
+				elapsed := time.Since(start)
+
+				testutil.Equals(t, http.ErrServerClosed, <-serveErr)
+				if tc.expErr {
+					testutil.Equals(t, gracePeriod, elapsed)
+					testutil.NotOk(t, <-respErr)
+				} else {
+					testutil.Assert(t, elapsed < gracePeriod, "shutdown took %v", elapsed)
+					testutil.Ok(t, <-respErr)
+				}
+				<-handlerDone
+			})
 		})
-
-		listener := bufconn.Listen(1024)
-		serveErr := make(chan error, 1)
-		go func() { serveErr <- h.httpSrv.Serve(listener) }()
-
-		client := &http.Client{Transport: &http.Transport{
-			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) { return listener.DialContext(ctx) },
-		}}
-		respErr := make(chan error, 1)
-		go func() {
-			resp, err := client.Get("http://receive/slow")
-			if err == nil {
-				_ = resp.Body.Close()
-			}
-			respErr <- err
-		}()
-		synctest.Wait()
-
-		start := time.Now()
-		h.Shutdown(gracePeriod, nil)
-
-		testutil.Equals(t, gracePeriod, time.Since(start))
-		testutil.Equals(t, http.ErrServerClosed, <-serveErr)
-		testutil.NotOk(t, <-respErr)
-		<-handlerDone
-	})
+	}
 }
 
 type hashringSeenTenants struct {

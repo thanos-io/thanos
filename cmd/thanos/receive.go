@@ -325,6 +325,20 @@ func runReceive(
 	// hashringChangedChan signals when TSDB needs to be flushed and updated due to hashring config change.
 	hashringChangedChan := make(chan struct{}, 1)
 
+	// Added before the TSDB, so that writes are drained before the TSDB is flushed.
+	level.Debug(logger).Log("msg", "setting up receive HTTP handler")
+	{
+		g.Add(
+			func() error {
+				return errors.Wrap(webHandler.Run(), "error starting web server")
+			},
+			func(err error) {
+				statusProber.NotReady(err)
+				webHandler.Shutdown(time.Duration(*conf.httpGracePeriod), err)
+			},
+		)
+	}
+
 	if enableIngestion {
 		// uploadC signals when new blocks should be uploaded.
 		uploadC := make(chan struct{}, 1)
@@ -493,18 +507,6 @@ func runReceive(
 				defer statusProber.NotHealthy(err)
 
 				srv.Shutdown(err)
-			},
-		)
-	}
-
-	level.Debug(logger).Log("msg", "setting up receive HTTP handler")
-	{
-		g.Add(
-			func() error {
-				return errors.Wrap(webHandler.Run(), "error starting web server")
-			},
-			func(err error) {
-				webHandler.Shutdown(time.Duration(*conf.httpGracePeriod), err)
 			},
 		)
 	}

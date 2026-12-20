@@ -489,7 +489,7 @@ func (h *Handler) Close() {
 }
 
 // Shutdown waits up to gracePeriod for in-flight requests and then stops the Handler.
-// Peers stay open until the requests that forward to them are done.
+// Peers stay open until in-flight requests are done, but forwards still queued after quorum was reached may be dropped.
 func (h *Handler) Shutdown(gracePeriod time.Duration, err error) {
 	httpserver.Shutdown(h.logger, h.httpSrv, gracePeriod, err)
 	h.Close()
