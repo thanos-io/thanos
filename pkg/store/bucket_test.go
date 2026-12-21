@@ -4257,17 +4257,43 @@ func (c *mockBlockLifecycleCallback) PreAdd(meta metadata.Meta) error {
 }
 
 func TestPopulateChunk_HistogramST(t *testing.T) {
-	c := chunkenc.NewHistogramSTChunk()
-	app, err := c.Appender()
-	testutil.Ok(t, err)
-	_, _, _, err = app.AppendHistogram(nil, 1000, 2000, &histogram.Histogram{Count: 1, ZeroCount: 1}, false)
-	testutil.Ok(t, err)
+	for _, tc := range []struct {
+		name     string
+		chunk    chunkenc.Chunk
+		append   func(chunkenc.Appender) error
+		wantType storepb.Chunk_Encoding
+	}{
+		{
+			name:  "integer",
+			chunk: chunkenc.NewHistogramSTChunk(),
+			append: func(app chunkenc.Appender) error {
+				_, _, _, err := app.AppendHistogram(nil, 1000, 2000, &histogram.Histogram{Count: 1, ZeroCount: 1}, false)
+				return err
+			},
+			wantType: storepb.Chunk_HISTOGRAM_ST,
+		},
+		{
+			name:  "float",
+			chunk: chunkenc.NewFloatHistogramSTChunk(),
+			append: func(app chunkenc.Appender) error {
+				_, _, _, err := app.AppendFloatHistogram(nil, 1000, 2000, &histogram.FloatHistogram{Count: 1.5, ZeroCount: 1.5}, false)
+				return err
+			},
+			wantType: storepb.Chunk_FLOAT_HISTOGRAM_ST,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			app, err := tc.chunk.Appender()
+			testutil.Ok(t, err)
+			testutil.Ok(t, tc.append(app))
 
-	var out storepb.AggrChunk
-	err = populateChunk(&out, c, nil, func(b []byte) ([]byte, error) { return b, nil }, false)
-	testutil.Ok(t, err)
-	testutil.Equals(t, storepb.Chunk_HISTOGRAM_ST, out.Raw.Type)
-	testutil.Equals(t, c.Bytes(), out.Raw.Data)
+			var out storepb.AggrChunk
+			err = populateChunk(&out, tc.chunk, nil, func(b []byte) ([]byte, error) { return b, nil }, false)
+			testutil.Ok(t, err)
+			testutil.Equals(t, tc.wantType, out.Raw.Type)
+			testutil.Equals(t, tc.chunk.Bytes(), out.Raw.Data)
+		})
+	}
 }
 
 func TestBucketStore_Series_XOR2(t *testing.T) {
