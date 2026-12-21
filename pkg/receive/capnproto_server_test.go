@@ -44,7 +44,7 @@ func TestCapNProtoServer_WriteGate(t *testing.T) {
 			families, err := reg.Gather()
 			require.NoError(t, err)
 			for _, family := range families {
-				if family.GetName() == "thanos_receive_replication_write_request_concurrent_gate_write_requests_duration_seconds" {
+				if family.GetName() == "thanos_receive_replication_concurrent_gate_write_requests_duration_seconds" {
 					return family.GetMetric()[0].GetHistogram().GetSampleCount()
 				}
 			}

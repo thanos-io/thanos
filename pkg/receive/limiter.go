@@ -160,7 +160,7 @@ func (l *Limiter) loadConfig() error {
 		)
 		l.replicationWriteGate = gate.New(
 			extprom.WrapRegistererWithPrefix(
-				"thanos_receive_replication_write_request_concurrent_",
+				"thanos_receive_replication_concurrent_",
 				l.registerer,
 			),
 			int(maxWriteConcurrency),
