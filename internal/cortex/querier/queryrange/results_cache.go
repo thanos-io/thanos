@@ -623,6 +623,11 @@ func (s resultsCache) partition(req Request, extents []Extent, stepExtraction st
 		// extract the overlap from the cached extent.
 		cachedResponses = append(cachedResponses, s.extract(req, start, req.GetEnd(), res, stepExtraction))
 		start = extent.End
+		// Extents cached with a lower step can end between two steps of this request. Continue from
+		// the last step they cover, otherwise all following samples are off the request's step grid.
+		if step := req.GetStep(); stepExtraction == extractMatchingStep && step > 0 && start < req.GetEnd() {
+			start -= (start - req.GetStart()) % step
+		}
 	}
 
 	// Lastly, make a request for any data missing at the end.

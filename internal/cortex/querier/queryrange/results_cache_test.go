@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"strconv"
+	"sync"
 	"testing"
 	"time"
 
@@ -1114,6 +1115,102 @@ func TestResultsCacheUsesLowerStepCache(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 1, calls)
 	require.Equal(t, mkAPIResponse(0, 120*1000, 30*1000), resp)
+}
+
+func TestResultsCacheLowerStepExtentsOffRequestGrid(t *testing.T) {
+	const (
+		second = int64(1000)
+		minute = 60 * second
+	)
+	type timeRange struct{ start, end int64 }
+
+	for _, tc := range []struct {
+		name             string
+		start, end       int64
+		extents          []timeRange
+		expectedRequests []timeRange
+	}{
+		{
+			name:             "extent ends on the grid",
+			end:              20 * minute,
+			extents:          []timeRange{{0, 10 * minute}},
+			expectedRequests: []timeRange{{10 * minute, 20 * minute}},
+		},
+		{
+			name:             "extent ends off the grid",
+			end:              20 * minute,
+			extents:          []timeRange{{0, 10*minute + 15*second}},
+			expectedRequests: []timeRange{{10 * minute, 20 * minute}},
+		},
+		{
+			name:             "extent ends off the grid and request starts off the epoch grid",
+			start:            30 * second,
+			end:              20*minute + 30*second,
+			extents:          []timeRange{{0, 10*minute + 15*second}},
+			expectedRequests: []timeRange{{9*minute + 30*second, 20*minute + 30*second}},
+		},
+		{
+			name:    "gap between extents that are off the grid",
+			end:     20 * minute,
+			extents: []timeRange{{0, 6*minute + 45*second}, {10*minute + 15*second, 20 * minute}},
+			expectedRequests: []timeRange{
+				{6 * minute, 10*minute + 15*second},
+			},
+		},
+		{
+			name:    "extent starts and ends off the grid",
+			end:     20 * minute,
+			extents: []timeRange{{5*minute + 15*second, 12*minute + 30*second}},
+			expectedRequests: []timeRange{
+				{0, 5*minute + 15*second},
+				{12 * minute, 20 * minute},
+			},
+		},
+		{
+			name:    "extent ends after the request",
+			end:     20 * minute,
+			extents: []timeRange{{0, 20*minute + 15*second}},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			splitter := alternativeStepSplitter{interval: day, steps: []int64{15 * second}}
+			rcm, _, err := NewResultsCacheMiddleware(
+				log.NewNopLogger(),
+				ResultsCacheConfig{CacheConfig: cache.Config{Cache: cache.NewMockCache()}},
+				splitter,
+				mockLimits{},
+				PrometheusCodec,
+				PrometheusResponseExtractor{},
+				nil,
+				nil,
+			)
+			require.NoError(t, err)
+
+			var (
+				mtx      sync.Mutex
+				requests []timeRange
+			)
+			rc := rcm.Wrap(HandlerFunc(func(_ context.Context, req Request) (Response, error) {
+				mtx.Lock()
+				defer mtx.Unlock()
+				requests = append(requests, timeRange{req.GetStart(), req.GetEnd()})
+				return mkAPIResponse(req.GetStart(), req.GetEnd(), req.GetStep()), nil
+			})).(*resultsCache)
+			ctx := user.InjectOrgID(context.Background(), "1")
+
+			req := &PrometheusRequest{Path: "/api/v1/query_range", Start: tc.start, End: tc.end, Step: minute, Query: "up"}
+			extents := make([]Extent, 0, len(tc.extents))
+			for _, e := range tc.extents {
+				extents = append(extents, mkExtentWithStep(e.start, e.end, 15*second))
+			}
+			rc.put(ctx, splitter.generateCacheKey("1", req, 15*second), extents)
+
+			resp, err := rc.Do(ctx, req)
+			require.NoError(t, err)
+			require.Equal(t, mkAPIResponse(tc.start, tc.end, minute), resp)
+			require.ElementsMatch(t, tc.expectedRequests, requests)
+		})
+	}
 }
 
 func TestResultsCacheFetchesAlternativeKeysInBulk(t *testing.T) {
