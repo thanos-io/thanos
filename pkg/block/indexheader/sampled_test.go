@@ -37,6 +37,9 @@ const (
 	// Offset of the symbols factor in the sampled index-header: magic, format, header length,
 	// TOC CRC, postings sampling and index version come first.
 	sampledFactorOffset = 4 + 1 + 8 + 4 + 4 + 1
+	// Offset of the last posting end, followed by the symbols and postings offset table CRCs.
+	sampledBindingOffset = sampledFactorOffset + 4
+	sampledSymbolsOffset = sampledBindingOffset + 8 + 4 + 4
 )
 
 // writeSampledTestBlock builds a synthetic V2 index and its index-header and returns the sync dir.
@@ -210,7 +213,10 @@ func TestSampled_Invalidation(t *testing.T) {
 		"other index version":      func(b []byte) []byte { b[21] = index.FormatV1; return rewriteCRC(b) },
 		"other symbols factor":     func(b []byte) []byte { b[sampledFactorOffset+3] ^= 1; return rewriteCRC(b) },
 		"zero symbols factor":      func(b []byte) []byte { clear(b[sampledFactorOffset : sampledFactorOffset+4]); return rewriteCRC(b) },
-		"symbols offset corrupted": func(b []byte) []byte { b[sampledFactorOffset+4] ^= 1; return rewriteCRC(b) },
+		"other last posting end":   func(b []byte) []byte { b[sampledBindingOffset+7] ^= 1; return rewriteCRC(b) },
+		"other symbols table":      func(b []byte) []byte { b[sampledBindingOffset+8] ^= 1; return rewriteCRC(b) },
+		"other postings table":     func(b []byte) []byte { b[sampledBindingOffset+12] ^= 1; return rewriteCRC(b) },
+		"symbols offset corrupted": func(b []byte) []byte { b[sampledSymbolsOffset] ^= 1; return rewriteCRC(b) },
 	} {
 		t.Run(name, func(t *testing.T) {
 			testutil.Ok(t, os.WriteFile(sampledFile, mutate(append([]byte(nil), good...)), 0o600))
@@ -271,13 +277,8 @@ func TestSampled_ReadAndWriteErrors(t *testing.T) {
 	testutil.Equals(t, 1.0, sampledLoads(m, sampledLoadReadError))
 	testutil.Equals(t, 1.0, sampledWrites(m, sampledWriteFailure))
 
-	entries, err := os.ReadDir(filepath.Dir(sampledFile))
-	testutil.Ok(t, err)
-	for _, e := range entries {
-		matched, err := filepath.Match(sampledTmpPattern, e.Name())
-		testutil.Ok(t, err)
-		testutil.Assert(t, !matched, "temporary file %s left behind", e.Name())
-	}
+	_, err := os.Stat(sampledFile + sampledTmpSuffix)
+	testutil.Assert(t, os.IsNotExist(err), "temporary file left behind: %v", err)
 }
 
 func TestSampled_IndexV1Skipped(t *testing.T) {

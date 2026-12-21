@@ -7,9 +7,10 @@ import (
 	"encoding/binary"
 	"hash/crc32"
 	"os"
-	"path/filepath"
 	"sort"
 
+	"github.com/go-kit/log"
+	"github.com/go-kit/log/level"
 	"github.com/pkg/errors"
 	"github.com/prometheus/prometheus/tsdb/encoding"
 	"github.com/prometheus/prometheus/tsdb/index"
@@ -29,11 +30,11 @@ const SampledFilename = block.IndexHeaderFilename + ".sampled"
 const (
 	// sampledMagic are the 4 bytes at the head of a sampled index-header file.
 	sampledMagic = 0x5A4D504C
-	// sampledFormatV1 is the first version of the sampled index-header file.
+	// sampledFormatV1 must be bumped whenever the encoding or the samples initSamples picks change.
 	sampledFormatV1 = 1
 
 	sampledInitialBufLen = 1 << 20
-	sampledTmpPattern    = SampledFilename + ".tmp-*"
+	sampledTmpSuffix     = ".tmp"
 )
 
 // Results of a sampled index-header load or write, used as metric label values.
@@ -52,14 +53,20 @@ var errSampledMismatch = errors.New("sampled index-header does not match index-h
 // initWithSampled restores the samples from the sampled index-header at path when it matches
 // the index-header, and otherwise walks the tables and rewrites the file.
 // The header and TOC must already be read.
-func (r *BinaryReader) initWithSampled(path string) error {
+func (r *BinaryReader) initWithSampled(logger log.Logger, path string) error {
+	bind, err := r.sampledBinding()
+	if err != nil {
+		return r.initSamples()
+	}
 	buf, err := os.ReadFile(path)
 	switch {
 	case err == nil:
-		if err := r.decodeSampled(buf); err == nil {
+		err := r.decodeSampled(buf, bind)
+		if err == nil {
 			r.metrics.sampledLoads.WithLabelValues(sampledLoadHit).Inc()
 			return nil
 		}
+		level.Debug(logger).Log("msg", "ignoring sampled index-header", "path", path, "err", err)
 		r.metrics.sampledLoads.WithLabelValues(sampledLoadInvalid).Inc()
 		r.postings = map[string]*postingValueOffsets{}
 		r.nameSymbols = nil
@@ -67,14 +74,16 @@ func (r *BinaryReader) initWithSampled(path string) error {
 	case os.IsNotExist(err):
 		r.metrics.sampledLoads.WithLabelValues(sampledLoadNotFound).Inc()
 	default:
+		level.Warn(logger).Log("msg", "failed to read sampled index-header", "path", path, "err", err)
 		r.metrics.sampledLoads.WithLabelValues(sampledLoadReadError).Inc()
 	}
 
 	if err := r.initSamples(); err != nil {
 		return err
 	}
-	if err := writeFileAtomic(path, r.encodeSampled()); err != nil {
+	if err := writeFileAtomic(path, r.encodeSampled(bind)); err != nil {
 		// Readers stay correct without the file; the next load walks the tables again.
+		level.Warn(logger).Log("msg", "failed to write sampled index-header", "path", path, "err", err)
 		r.metrics.sampledWrites.WithLabelValues(sampledWriteFailure).Inc()
 		return nil
 	}
@@ -82,31 +91,68 @@ func (r *BinaryReader) initWithSampled(path string) error {
 	return nil
 }
 
-// headerTOCCRC returns the checksum of the index-header TOC. Together with the file length it
-// binds a sampled index-header to one index-header file.
-func (r *BinaryReader) headerTOCCRC() uint32 {
-	return binary.BigEndian.Uint32(r.b.Range(r.b.Len()-crc32.Size, r.b.Len()))
+// sampledBinding binds a sampled index-header to one index-header file without reading its tables.
+type sampledBinding struct {
+	length           uint64
+	tocCRC           uint32
+	lastPostingEnd   int64
+	symbolsCRC       uint32
+	postingsTableCRC uint32
+}
+
+func (r *BinaryReader) sampledBinding() (sampledBinding, error) {
+	symbolsCRC, err := tableCRC(r.b, int(r.toc.Symbols))
+	if err != nil {
+		return sampledBinding{}, err
+	}
+	postingsTableCRC, err := tableCRC(r.b, int(r.toc.PostingsOffsetTable))
+	if err != nil {
+		return sampledBinding{}, err
+	}
+	return sampledBinding{
+		length:           uint64(r.b.Len()),
+		tocCRC:           binary.BigEndian.Uint32(r.b.Range(r.b.Len()-crc32.Size, r.b.Len())),
+		lastPostingEnd:   r.indexLastPostingEnd,
+		symbolsCRC:       symbolsCRC,
+		postingsTableCRC: postingsTableCRC,
+	}, nil
+}
+
+// tableCRC returns the checksum stored after the length-prefixed table at off without reading the table.
+func tableCRC(bs index.ByteSlice, off int) (uint32, error) {
+	if off < 0 || off+4 > bs.Len() {
+		return 0, encoding.ErrInvalidSize
+	}
+	end := off + 4 + int(binary.BigEndian.Uint32(bs.Range(off, off+4)))
+	if end+crc32.Size > bs.Len() {
+		return 0, encoding.ErrInvalidSize
+	}
+	return binary.BigEndian.Uint32(bs.Range(end, end+crc32.Size)), nil
 }
 
 // encodeSampled serializes the in-memory samples of a V2 index-header:
 //
 //	magic <4b> | format <1b> | index-header length <8b> | index-header TOC CRC <4b> |
 //	postings sampling <4b> | index version <1b> | symbols factor <4b> |
+//	last posting end <8b> | symbols table CRC <4b> | postings offset table CRC <4b> |
 //	symbols table offset <uvarint> | symbol count <uvarint> |
 //	#symbol offsets <uvarint> | symbol offset delta <uvarint> ... |
 //	#label names <uvarint> | per name: name <uvarint str> | last value offset <varint> |
 //	  #samples <uvarint> | per sample: value <uvarint str> | table offset delta <uvarint> ... |
 //	#name symbols <uvarint> | per name symbol: ref <uvarint> | name <uvarint str> ... |
 //	CRC32C of everything before <4b>
-func (r *BinaryReader) encodeSampled() []byte {
+func (r *BinaryReader) encodeSampled(bind sampledBinding) []byte {
 	e := encoding.Encbuf{B: make([]byte, 0, sampledInitialBufLen)}
 	e.PutBE32(sampledMagic)
 	e.PutByte(sampledFormatV1)
-	e.PutBE64(uint64(r.b.Len()))
-	e.PutBE32(r.headerTOCCRC())
+	e.PutBE64(bind.length)
+	e.PutBE32(bind.tocCRC)
 	e.PutBE32int(r.postingOffsetsInMemSampling)
 	e.PutByte(byte(r.indexVersion))
 	e.PutBE32int(symbolsFactor)
+	e.PutBE64int64(bind.lastPostingEnd)
+	e.PutBE32(bind.symbolsCRC)
+	e.PutBE32(bind.postingsTableCRC)
 
 	e.PutUvarint(r.symbols.off)
 	e.PutUvarint(r.symbols.seen)
@@ -152,7 +198,7 @@ func (r *BinaryReader) encodeSampled() []byte {
 }
 
 // decodeSampled restores the in-memory samples from buf. It leaves r unchanged on error.
-func (r *BinaryReader) decodeSampled(buf []byte) error {
+func (r *BinaryReader) decodeSampled(buf []byte, bind sampledBinding) error {
 	if len(buf) < crc32.Size {
 		return errSampledMismatch
 	}
@@ -162,14 +208,18 @@ func (r *BinaryReader) decodeSampled(buf []byte) error {
 	}
 	d := encoding.Decbuf{B: body}
 	if d.Be32() != sampledMagic || d.Byte() != sampledFormatV1 ||
-		d.Be64() != uint64(r.b.Len()) || d.Be32() != r.headerTOCCRC() ||
+		d.Be64() != bind.length || d.Be32() != bind.tocCRC ||
 		d.Be32int() != r.postingOffsetsInMemSampling || int(d.Byte()) != r.indexVersion ||
-		d.Be32int() != symbolsFactor {
+		d.Be32int() != symbolsFactor || d.Be64int64() != bind.lastPostingEnd ||
+		d.Be32() != bind.symbolsCRC || d.Be32() != bind.postingsTableCRC {
 		return errSampledMismatch
 	}
 	symbolsOff, symbolsSeen := d.Uvarint(), d.Uvarint()
 	if d.Err() != nil {
 		return errors.Wrap(d.Err(), "decode sampled index-header")
+	}
+	if symbolsOff != int(r.toc.Symbols) {
+		return errSampledMismatch
 	}
 
 	n, err := sampledCount(&d)
@@ -246,37 +296,16 @@ func sampledCount(d *encoding.Decbuf) (int, error) {
 }
 
 // writeFileAtomic writes buf to path through a temporary file in the same directory, so a
-// reader sees either the old content or the complete new content.
-func writeFileAtomic(path string, buf []byte) (err error) {
-	dir := filepath.Dir(path)
-	f, err := os.CreateTemp(dir, sampledTmpPattern)
-	if err != nil {
-		return err
-	}
-	tmp := f.Name()
-	defer func() {
-		if err != nil {
-			_ = os.Remove(tmp)
-		}
-	}()
-	if _, err := f.Write(buf); err != nil {
-		_ = f.Close()
-		return err
-	}
-	if err := f.Sync(); err != nil {
-		_ = f.Close()
-		return err
-	}
-	if err := f.Close(); err != nil {
+// reader sees either the old content or the complete new content. A torn file fails the checksum.
+func writeFileAtomic(path string, buf []byte) error {
+	tmp := path + sampledTmpSuffix
+	if err := os.WriteFile(tmp, buf, 0o600); err != nil {
+		_ = os.Remove(tmp)
 		return err
 	}
 	if err := os.Rename(tmp, path); err != nil {
+		_ = os.Remove(tmp)
 		return err
 	}
-	d, err := os.Open(dir)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = d.Close() }()
-	return d.Sync()
+	return nil
 }

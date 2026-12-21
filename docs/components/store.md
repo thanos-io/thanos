@@ -273,7 +273,10 @@ Flags:
                                  offset tables. The full index-header is still
                                  kept and used for lookups. The file is a local
                                  cache and is rebuilt when it is missing or does
-                                 not match.
+                                 not match. Loads that use the file do not
+                                 verify the checksums of the symbols and
+                                 postings offset tables, so on-disk corruption
+                                 of those tables is not detected.
       --[no-]store.enable-lazy-expanded-postings
                                  If true, Store Gateway will estimate postings
                                  size and try to lazily expand postings if

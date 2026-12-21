@@ -617,7 +617,7 @@ func NewBinaryReader(ctx context.Context, logger log.Logger, bkt objstore.Bucket
 	o := newBinaryReaderOptions(opts)
 	if dir != "" {
 		binfn := filepath.Join(dir, id.String(), block.IndexHeaderFilename)
-		br, err := newFileBinaryReader(binfn, postingOffsetsInMemSampling, metrics, o)
+		br, err := newFileBinaryReader(logger, binfn, postingOffsetsInMemSampling, metrics, o)
 		if err == nil {
 			return br, nil
 		}
@@ -630,7 +630,7 @@ func NewBinaryReader(ctx context.Context, logger log.Logger, bkt objstore.Bucket
 		}
 
 		level.Debug(logger).Log("msg", "built index-header file", "path", binfn, "elapsed", time.Since(start))
-		return newFileBinaryReader(binfn, postingOffsetsInMemSampling, metrics, o)
+		return newFileBinaryReader(logger, binfn, postingOffsetsInMemSampling, metrics, o)
 	} else {
 		buf, err := WriteBinary(ctx, bkt, id, "", metrics.downloadDuration)
 		if err != nil {
@@ -650,14 +650,14 @@ func newMemoryBinaryReader(buf []byte, postingOffsetsInMemSampling int, metrics 
 		metrics:                     metrics,
 	}
 
-	if err := r.init(""); err != nil {
+	if err := r.init(log.NewNopLogger(), ""); err != nil {
 		return nil, err
 	}
 
 	return r, nil
 }
 
-func newFileBinaryReader(path string, postingOffsetsInMemSampling int, metrics *BinaryReaderMetrics, o binaryReaderOptions) (bw *BinaryReader, err error) {
+func newFileBinaryReader(logger log.Logger, path string, postingOffsetsInMemSampling int, metrics *BinaryReaderMetrics, o binaryReaderOptions) (bw *BinaryReader, err error) {
 	f, err := fileutil.OpenMmapFile(path)
 	if err != nil {
 		return nil, err
@@ -680,7 +680,7 @@ func newFileBinaryReader(path string, postingOffsetsInMemSampling int, metrics *
 	if o.sampledIndexHeader {
 		sampledPath = filepath.Join(filepath.Dir(path), SampledFilename)
 	}
-	if err := r.init(sampledPath); err != nil {
+	if err := r.init(logger, sampledPath); err != nil {
 		return nil, err
 	}
 
@@ -713,7 +713,7 @@ func newBinaryTOCFromByteSlice(bs index.ByteSlice) (*BinaryTOC, error) {
 
 // init reads the header and TOC and builds the in-memory samples. If sampledPath is not empty,
 // the samples of a V2 index-header are restored from and persisted to that file.
-func (r *BinaryReader) init(sampledPath string) (err error) {
+func (r *BinaryReader) init(logger log.Logger, sampledPath string) (err error) {
 	start := time.Now()
 
 	defer func() {
@@ -724,7 +724,7 @@ func (r *BinaryReader) init(sampledPath string) (err error) {
 		return err
 	}
 	if sampledPath != "" && r.indexVersion == index.FormatV2 {
-		return r.initWithSampled(sampledPath)
+		return r.initWithSampled(logger, sampledPath)
 	}
 	return r.initSamples()
 }
