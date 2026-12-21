@@ -1454,10 +1454,9 @@ func tenantTuples(r *storepb.WriteRequest) []storepb.TimeSeriesTenantTuple {
 }
 
 // writeTenantTuples writes the data of all tenants. A failing tenant does not prevent the
-// remaining ones from being written. The cause of the returned error prefers recoverable
-// errors, so that a conflict of one tenant does not stop the client from retrying another.
+// remaining ones from being written.
 func writeTenantTuples(ctx context.Context, w *Writer, tuples []storepb.TimeSeriesTenantTuple) error {
-	var errs writeErrors
+	var errs tenantErrors
 	for _, t := range tuples {
 		errs.Add(errors.Wrapf(w.Write(ctx, t.Tenant, t.Timeseries), "writing data of tenant %q to local TSDB", t.Tenant))
 	}
@@ -1727,6 +1726,42 @@ func (es *writeErrors) Cause() error {
 	}
 
 	return unknownErr
+}
+
+// tenantErrors contains the errors of writing the data of multiple tenants,
+// with at most one error per tenant.
+type tenantErrors struct {
+	errorSet
+}
+
+// ErrOrNil returns the tenantErrors instance if any
+// errors are contained in it.
+// Otherwise, it returns nil.
+func (es *tenantErrors) ErrOrNil() error {
+	if len(es.errs) == 0 {
+		return nil
+	}
+	return es
+}
+
+// Cause returns errConflict only if the writes of all failed tenants conflicted.
+// Any other error, including an unknown one, takes precedence, so that a conflict
+// of one tenant does not stop the client from retrying the write of another.
+func (es *tenantErrors) Cause() error {
+	if len(es.errs) == 0 {
+		return nil
+	}
+
+	var retryable writeErrors
+	for _, err := range es.errs {
+		if !isConflict(errors.Cause(err)) {
+			retryable.Add(err)
+		}
+	}
+	if len(retryable.errs) == 0 {
+		return errConflict
+	}
+	return retryable.Cause()
 }
 
 // replicationErrors contains errors that have happened while

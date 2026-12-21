@@ -5,6 +5,7 @@ package receive
 
 import (
 	"context"
+	"net"
 	"net/http"
 	"sync"
 	"testing"
@@ -16,13 +17,15 @@ import (
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/status"
+	"google.golang.org/grpc/test/bufconn"
 
 	"github.com/prometheus/prometheus/model/labels"
 	"github.com/prometheus/prometheus/storage"
-	"github.com/prometheus/prometheus/tsdb"
 
 	"github.com/thanos-io/thanos/pkg/extkingpin"
+	"github.com/thanos-io/thanos/pkg/receive/writecapnp"
 	"github.com/thanos-io/thanos/pkg/store/labelpb"
 	"github.com/thanos-io/thanos/pkg/store/storepb"
 	"github.com/thanos-io/thanos/pkg/store/storepb/prompb"
@@ -280,20 +283,36 @@ func (t tenantAppendables) TenantAppendable(tenant string) (Appendable, error) {
 type legacyWriteClient struct {
 	recordingWriteClient
 	w *Writer
+	// saturated makes the client accept only the first non-blocking write.
+	saturated bool
+	// blocking is the number of writes that were submitted through RemoteWriteAsync.
+	blocking int
 }
 
-func (c *legacyWriteClient) RemoteWriteAsync(ctx context.Context, in *storepb.WriteRequest, er endpointReplica, seriesIDs []int, responses chan writeResponse, cb func(error)) {
-	c.mu.Lock()
+func (c *legacyWriteClient) write(ctx context.Context, in *storepb.WriteRequest, er endpointReplica, seriesIDs []int, responses chan writeResponse, cb func(error)) {
 	c.reqs = append(c.reqs, in)
-	c.mu.Unlock()
 
 	err := c.w.Write(ctx, in.Tenant, in.Timeseries)
 	responses <- writeResponse{er: er, err: err, seriesIDs: seriesIDs}
 	cb(err)
 }
 
+func (c *legacyWriteClient) RemoteWriteAsync(ctx context.Context, in *storepb.WriteRequest, er endpointReplica, seriesIDs []int, responses chan writeResponse, cb func(error)) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	c.blocking++
+	c.write(ctx, in, er, seriesIDs, responses, cb)
+}
+
 func (c *legacyWriteClient) TryRemoteWriteAsync(ctx context.Context, in *storepb.WriteRequest, er endpointReplica, seriesIDs []int, responses chan writeResponse, cb func(error)) bool {
-	c.RemoteWriteAsync(ctx, in, er, seriesIDs, responses, cb)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if c.saturated && len(c.reqs) > 0 {
+		return false
+	}
+	c.write(ctx, in, er, seriesIDs, responses, cb)
 	return true
 }
 
@@ -307,11 +326,14 @@ func TestReceiveForwardsToLegacyReceivers(t *testing.T) {
 	for _, tc := range []struct {
 		name              string
 		multiTenantWrites bool
+		saturated         bool
 		tenants           []string
+		expBlocking       int
 	}{
 		{name: "single tenant", tenants: []string{"tenant-a"}},
 		{name: "single tenant with multi-tenant writes enabled", multiTenantWrites: true, tenants: []string{"tenant-a"}},
 		{name: "multiple tenants", tenants: []string{"tenant-a", "tenant-b", "tenant-c"}},
+		{name: "multiple tenants with a saturated peer", saturated: true, tenants: []string{"tenant-a", "tenant-b", "tenant-c"}, expBlocking: 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -330,7 +352,7 @@ func TestReceiveForwardsToLegacyReceivers(t *testing.T) {
 			defer h.Close()
 			h.splitTenantLabelName = tenantLabel
 			h.options.MultiTenantWrites = tc.multiTenantWrites
-			legacy := &legacyWriteClient{w: NewWriter(log.NewNopLogger(), apps, &WriterOptions{})}
+			legacy := &legacyWriteClient{w: NewWriter(log.NewNopLogger(), apps, &WriterOptions{}), saturated: tc.saturated}
 			h.peers = &singleClientPeers{c: legacy}
 
 			rec, err := makeRequest(h, "default", wreq)
@@ -338,8 +360,129 @@ func TestReceiveForwardsToLegacyReceivers(t *testing.T) {
 			require.Equalf(t, http.StatusOK, rec.Code, "unexpected status; body: %s", rec.Body.String())
 
 			require.Len(t, legacy.reqs, len(tc.tenants))
+			require.Equal(t, tc.expBlocking, legacy.blocking)
+			for _, req := range legacy.reqs {
+				// The Cap'n Proto client switches to the multi-tenant wire format if this is set.
+				require.Empty(t, req.TimeseriesTenantData)
+			}
 			for tenant, app := range apps {
 				require.Lenf(t, app.appender.(*fakeAppender).Get(labels.FromStrings("__name__", "metric")), 1, "series of %s was lost", tenant)
+			}
+		})
+	}
+}
+
+// newCapNProtoTestClient returns a client connected to a Cap'n Proto server that writes to the given storage.
+func newCapNProtoTestClient(t *testing.T, storage TenantStorage) peerClient {
+	t.Helper()
+
+	logger := log.NewNopLogger()
+	listener := bufconn.Listen(1024)
+	srv := NewCapNProtoServer(listener, NewCapNProtoHandler(prometheus.NewRegistry(), logger, NewCapNProtoWriter(logger, storage, nil), newNopLimiter(t)), logger)
+	go func() { _ = srv.ListenAndServe() }()
+	client := writecapnp.NewRemoteWriteClient(listener, logger)
+	t.Cleanup(func() {
+		require.NoError(t, client.Close())
+		require.NoError(t, listener.Close())
+		srv.Shutdown()
+	})
+	return client
+}
+
+// newProtobufTestClient returns a client connected to a gRPC server that serves the given store.
+func newProtobufTestClient(t *testing.T, store storepb.WriteableStoreServer) peerClient {
+	t.Helper()
+
+	listener := bufconn.Listen(1024)
+	srv := grpc.NewServer()
+	storepb.RegisterWriteableStoreServer(srv, store)
+	go func() { _ = srv.Serve(listener) }()
+	conn, err := grpc.NewClient("passthrough:///bufconn",
+		grpc.WithTransportCredentials(insecure.NewCredentials()),
+		grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) { return listener.DialContext(ctx) }),
+	)
+	require.NoError(t, err)
+	client := newProtobufPeer(conn)
+	t.Cleanup(func() {
+		require.NoError(t, client.Close())
+		srv.Stop()
+	})
+	return client
+}
+
+// recordingPeerClient records the requests sent through the wrapped client.
+type recordingPeerClient struct {
+	peerClient
+	mu   sync.Mutex
+	reqs []*storepb.WriteRequest
+}
+
+func (c *recordingPeerClient) RemoteWrite(ctx context.Context, in *storepb.WriteRequest, opts ...grpc.CallOption) (*storepb.WriteResponse, error) {
+	c.mu.Lock()
+	c.reqs = append(c.reqs, in)
+	c.mu.Unlock()
+	return c.peerClient.RemoteWrite(ctx, in, opts...)
+}
+
+// TestReceiveForwardsMultiTenantWrites ensures that the data of multiple tenants forwarded in a
+// single request over the wire is stored under the right tenants, for both replication protocols.
+func TestReceiveForwardsMultiTenantWrites(t *testing.T) {
+	t.Parallel()
+
+	const tenantLabel = "thanos_tenant_id"
+
+	for _, protocol := range []ReplicationProtocol{ProtobufReplication, CapNProtoReplication} {
+		t.Run(string(protocol), func(t *testing.T) {
+			t.Parallel()
+
+			tenants := []string{"tenant-a", "tenant-b", "tenant-c"}
+			apps := tenantAppendables{}
+			wreq := &prompb.WriteRequest{}
+			for _, tenant := range tenants {
+				apps[tenant] = &fakeAppendable{appender: newFakeAppender(nil, nil, nil)}
+				wreq.Timeseries = append(wreq.Timeseries, prompb.TimeSeries{
+					Labels:  labelpb.ZLabelsFromPromLabels(labels.FromStrings("__name__", "metric_of_"+tenant, tenantLabel, tenant)),
+					Samples: []prompb.Sample{{Value: 1, Timestamp: 10}},
+				})
+			}
+
+			var client peerClient
+			if protocol == CapNProtoReplication {
+				client = newCapNProtoTestClient(t, apps)
+			} else {
+				receiver := newLocalWriteHandler(t, []Endpoint{newUniqueEndpoint()}, []*fakeAppendable{{}})
+				t.Cleanup(receiver.Close)
+				receiver.receiverMode = RouterIngestor
+				local := newPeerWorker(&localAsyncWriter{w: NewWriter(log.NewNopLogger(), apps, &WriterOptions{})}, prometheus.NewHistogram(prometheus.HistogramOpts{}), 1, 0)
+				t.Cleanup(local.wp.Close)
+				receiver.peers = &singleClientPeers{c: local}
+				client = newProtobufTestClient(t, receiver)
+			}
+
+			router := newLocalWriteHandler(t, []Endpoint{newUniqueEndpoint()}, []*fakeAppendable{{}})
+			t.Cleanup(router.Close)
+			router.splitTenantLabelName = tenantLabel
+			router.options.MultiTenantWrites = true
+			recorder := &recordingPeerClient{peerClient: client}
+			peer := newPeerWorker(recorder, prometheus.NewHistogram(prometheus.HistogramOpts{}), 1, 0)
+			t.Cleanup(peer.wp.Close)
+			router.peers = &singleClientPeers{c: peer}
+
+			rec, err := makeRequest(router, "default", wreq)
+			require.NoError(t, err)
+			require.Equalf(t, http.StatusOK, rec.Code, "unexpected status; body: %s", rec.Body.String())
+
+			require.Len(t, recorder.reqs, 1)
+			require.Len(t, recorder.reqs[0].TimeseriesTenantData, len(tenants))
+			for _, tenant := range tenants {
+				for _, other := range tenants {
+					expSamples := 0
+					if tenant == other {
+						expSamples = 1
+					}
+					got := apps[tenant].appender.(*fakeAppender).Get(labels.FromStrings("__name__", "metric_of_"+other))
+					require.Lenf(t, got, expSamples, "series of %s stored under %s", other, tenant)
+				}
 			}
 		})
 	}
@@ -354,7 +497,18 @@ func TestMultiTenantWriteIsolatesTenants(t *testing.T) {
 		return &fakeAppendable{appender: newFakeAppender(func() error { return storage.ErrOutOfBounds }, nil, nil)}
 	}
 	notReady := func() *fakeAppendable {
-		return &fakeAppendable{appenderErr: func() error { return tsdb.ErrNotReady }}
+		// Use the error of the actual storage, as that is what an unready tenant returns in production.
+		return &fakeAppendable{appenderErr: func() error {
+			_, err := (&ReadyStorage{}).Appender(context.Background())
+			return err
+		}}
+	}
+	errCommit := errors.New("failed to commit")
+	internal := func() *fakeAppendable {
+		return &fakeAppendable{appender: newFakeAppender(nil, func() error { return errCommit }, nil)}
+	}
+	conflictAndInternal := func() *fakeAppendable {
+		return &fakeAppendable{appender: newFakeAppender(func() error { return storage.ErrOutOfBounds }, func() error { return errCommit }, nil)}
 	}
 
 	for _, tc := range []struct {
@@ -364,10 +518,15 @@ func TestMultiTenantWriteIsolatesTenants(t *testing.T) {
 		expCode  codes.Code
 	}{
 		{name: "conflict", failing: []*fakeAppendable{conflict()}, expCause: errConflict, expCode: codes.AlreadyExists},
+		{name: "not ready", failing: []*fakeAppendable{notReady()}, expCause: errNotReady, expCode: codes.Unavailable},
+		{name: "internal", failing: []*fakeAppendable{internal()}, expCause: errCommit, expCode: codes.Internal},
+		{name: "conflict and internal of the same tenant", failing: []*fakeAppendable{conflictAndInternal()}, expCause: errConflict, expCode: codes.AlreadyExists},
+		{name: "conflict before internal", failing: []*fakeAppendable{conflict(), internal()}, expCause: errCommit, expCode: codes.Internal},
+		{name: "internal before conflict", failing: []*fakeAppendable{internal(), conflict()}, expCause: errCommit, expCode: codes.Internal},
 		{name: "conflict before not ready", failing: []*fakeAppendable{conflict(), notReady()}, expCause: errNotReady, expCode: codes.Unavailable},
 		{name: "not ready before conflict", failing: []*fakeAppendable{notReady(), conflict()}, expCause: errNotReady, expCode: codes.Unavailable},
 	} {
-		for _, path := range []string{"local", "ingestor"} {
+		for _, path := range []string{"local", "ingestor", "capnproto"} {
 			t.Run(tc.name+"/"+path, func(t *testing.T) {
 				healthy := newFakeAppender(nil, nil, nil)
 				apps := tenantAppendables{"healthy": {appender: healthy}}
@@ -381,10 +540,19 @@ func TestMultiTenantWriteIsolatesTenants(t *testing.T) {
 				req.TimeseriesTenantData = append(req.TimeseriesTenantData, storepb.TimeSeriesTenantTuple{Tenant: "healthy", Timeseries: series})
 				w := NewWriter(log.NewNopLogger(), apps, &WriterOptions{})
 
-				if path == "local" {
+				switch path {
+				case "local":
 					_, err := (&localAsyncWriter{w: w}).RemoteWrite(t.Context(), req)
 					require.Equal(t, tc.expCause, errors.Cause(err))
-				} else {
+				case "capnproto":
+					expCode := tc.expCode
+					if expCode == codes.Internal {
+						// The client reports internal errors of the peer as unavailable.
+						expCode = codes.Unavailable
+					}
+					_, err := newCapNProtoTestClient(t, apps).RemoteWrite(t.Context(), req)
+					require.Equal(t, expCode, status.Code(err))
+				case "ingestor":
 					h := newLocalWriteHandler(t, []Endpoint{newUniqueEndpoint()}, []*fakeAppendable{{}})
 					defer h.Close()
 					h.receiverMode = IngestorOnly
