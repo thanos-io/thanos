@@ -87,7 +87,13 @@ func (c CapNProtoHandler) Write(ctx context.Context, call writecapnp.Writer_writ
 		return err
 	}
 
-	var errs writeErrors
+	var errs tenantErrors
+	write := func(tenant string, req *writecapnp.Request) {
+		var tenantErrs writeErrors
+		tenantErrs.Add(c.writer.Write(ctx, req))
+		tenantErrs.Add(req.Close())
+		errs.Add(errors.Wrapf(tenantErrs.ErrOrNil(), "writing data of tenant %q to local TSDB", tenant))
+	}
 
 	if wr.HasTimeSeries() {
 		t, err := wr.Tenant()
@@ -100,8 +106,7 @@ func (c CapNProtoHandler) Write(ctx context.Context, call writecapnp.Writer_writ
 			return err
 		}
 
-		errs.Add(c.writer.Write(ctx, req))
-		errs.Add(req.Close())
+		write(t, req)
 	} else {
 		data, err := wr.Data()
 		if err != nil {
@@ -126,8 +131,7 @@ func (c CapNProtoHandler) Write(ctx context.Context, call writecapnp.Writer_writ
 				return err
 			}
 
-			errs.Add(c.writer.Write(ctx, req))
-			errs.Add(req.Close())
+			write(tenant, req)
 		}
 	}
 

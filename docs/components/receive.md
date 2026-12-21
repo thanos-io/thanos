@@ -372,7 +372,7 @@ Please see the metric `thanos_receive_forward_delay_seconds` to see if you need 
 
 The following formula is used for calculating quorum:
 
-```go mdox-exec="sed -n '1392,1402p' pkg/receive/handler.go"
+```go mdox-exec="sed -n '1413,1423p' pkg/receive/handler.go"
 // writeQuorum returns minimum number of replicas that has to confirm write success before claiming replication success.
 func (h *Handler) writeQuorum() int {
 	// NOTE(GiedriusS): this is here because otherwise RF=2 doesn't make sense as all writes
@@ -720,5 +720,14 @@ Flags:
                                  Fraction of the backoff duration to use as
                                  random jitter for the Retry-After header (e.g.
                                  0.5 = ±50%).
+      --[no-]receive.multi-tenant-writes
+                                 Send the data of multiple tenants to another
+                                 Receiver in one request instead of one request
+                                 per tenant. This improves throughput when using
+                                 --receive.split-tenant-label-name. Warning:
+                                 enable this only once all Receivers run v0.43.0
+                                 or newer; older versions acknowledge such
+                                 requests without storing the data. Disable it
+                                 before rolling back.
 
 ```
