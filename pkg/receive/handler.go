@@ -136,6 +136,9 @@ type Options struct {
 	OtlpResourceAttributes  []string
 	RetryAfterBackoff       time.Duration
 	RetryAfterJitter        float64
+	// MultiTenantWrites sends the data of all tenants destined to one endpoint in a single request.
+	// Receivers up to v0.42 acknowledge such requests without writing anything, hence it is opt-in.
+	MultiTenantWrites bool
 }
 
 // Handler serves a Prometheus remote write receiving HTTP endpoint.
@@ -1255,20 +1258,34 @@ func (h *Handler) sendWrites(
 	writes map[endpointReplica]map[string]trackedSeries,
 	responses chan writeResponse,
 ) {
-	var deferred []endpointReplica
+	type deferredWrite struct {
+		writeDestination endpointReplica
+		tenantSeries     map[string]trackedSeries
+	}
+	var deferred []deferredWrite
 
-	for writeDestination := range writes {
+	try := func(writeDestination endpointReplica, tenantSeries map[string]trackedSeries) {
 		wg.Add(1)
-		if !h.tryWrite(ctx, writes[writeDestination], writeDestination, params.alreadyReplicated, responses, wg) {
+		if !h.tryWrite(ctx, tenantSeries, writeDestination, params.alreadyReplicated, responses, wg) {
 			wg.Done()
-			deferred = append(deferred, writeDestination)
+			deferred = append(deferred, deferredWrite{writeDestination, tenantSeries})
+		}
+	}
+
+	for writeDestination, tenantSeries := range writes {
+		if h.options.MultiTenantWrites || len(tenantSeries) == 1 {
+			try(writeDestination, tenantSeries)
+			continue
+		}
+		for tenant, series := range tenantSeries {
+			try(writeDestination, map[string]trackedSeries{tenant: series})
 		}
 	}
 
 	// Second pass: blocking submission for any peer whose pool was saturated during the first pass.
-	for _, writeDestination := range deferred {
+	for _, d := range deferred {
 		wg.Add(1)
-		h.sendWrite(ctx, writes[writeDestination], writeDestination, params.alreadyReplicated, responses, wg)
+		h.sendWrite(ctx, d.tenantSeries, d.writeDestination, params.alreadyReplicated, responses, wg)
 	}
 }
 
@@ -1296,18 +1313,22 @@ func (h *Handler) prepareRemoteWrite(
 		return nil, nil, nil
 	}
 
-	dataTuples := make([]storepb.TimeSeriesTenantTuple, 0, len(writes))
-	for wTenant, ts := range writes {
-		dataTuples = append(dataTuples, storepb.TimeSeriesTenantTuple{
-			Timeseries: ts.timeSeries,
-			Tenant:     wTenant,
-		})
-	}
-
 	// Replica is 1-indexed on the wire; 0 indicates un-replicated.
-	req := &storepb.WriteRequest{
-		TimeseriesTenantData: dataTuples,
-		Replica:              int64(er.replica + 1),
+	req := &storepb.WriteRequest{Replica: int64(er.replica + 1)}
+	if len(writes) == 1 {
+		// Use the single-tenant fields whenever possible, as Receivers up to v0.42 only know those.
+		for wTenant, ts := range writes {
+			req.Tenant = wTenant
+			req.Timeseries = ts.timeSeries
+		}
+	} else {
+		req.TimeseriesTenantData = make([]storepb.TimeSeriesTenantTuple, 0, len(writes))
+		for wTenant, ts := range writes {
+			req.TimeseriesTenantData = append(req.TimeseriesTenantData, storepb.TimeSeriesTenantTuple{
+				Timeseries: ts.timeSeries,
+				Tenant:     wTenant,
+			})
+		}
 	}
 	cb := func(err error) {
 		if err == nil {
@@ -1423,6 +1444,26 @@ type wreqTenantTuple struct {
 	tenant string
 }
 
+// tenantTuples returns the data of all tenants in the request, regardless of
+// whether it uses the single-tenant or the multi-tenant fields.
+func tenantTuples(r *storepb.WriteRequest) []storepb.TimeSeriesTenantTuple {
+	if len(r.TimeseriesTenantData) > 0 {
+		return r.TimeseriesTenantData
+	}
+	return []storepb.TimeSeriesTenantTuple{{Tenant: r.Tenant, Timeseries: r.Timeseries}}
+}
+
+// writeTenantTuples writes the data of all tenants. A failing tenant does not prevent the
+// remaining ones from being written. The cause of the returned error prefers recoverable
+// errors, so that a conflict of one tenant does not stop the client from retrying another.
+func writeTenantTuples(ctx context.Context, w *Writer, tuples []storepb.TimeSeriesTenantTuple) error {
+	var errs writeErrors
+	for _, t := range tuples {
+		errs.Add(errors.Wrapf(w.Write(ctx, t.Tenant, t.Timeseries), "writing data of tenant %q to local TSDB", t.Tenant))
+	}
+	return errs.ErrOrNil()
+}
+
 // RemoteWrite implements the gRPC remote write handler for storepb.WriteableStore.
 func (h *Handler) RemoteWrite(ctx context.Context, r *storepb.WriteRequest) (*storepb.WriteResponse, error) {
 	span, ctx := tracing.StartSpan(ctx, "receive_grpc")
@@ -1431,62 +1472,34 @@ func (h *Handler) RemoteWrite(ctx context.Context, r *storepb.WriteRequest) (*st
 	h.pendingWriteRequests.Set(float64(h.pendingWriteRequestsCounter.Inc()))
 	defer h.pendingWriteRequestsCounter.Dec()
 
-	data := make([]wreqTenantTuple, 0, len(r.TimeseriesTenantData))
-	for _, ts := range r.TimeseriesTenantData {
-		data = append(data, wreqTenantTuple{
-			wreq: &prompb.WriteRequest{
-				Timeseries: ts.Timeseries,
-			},
-			tenant: ts.Tenant,
-		})
-	}
-	if len(data) == 0 {
-		data = append(data, wreqTenantTuple{
-			wreq: &prompb.WriteRequest{
-				Timeseries: r.Timeseries,
-			},
-			tenant: r.Tenant,
-		})
-	}
+	tuples := tenantTuples(r)
 
 	// Fast path for IngestorOnly mode: write directly to local TSDB.
 	// This skips distributeTimeseriesToReplicas and sendLocalWrite since
 	// the Router already determined this data belongs to this node.
 	if h.receiverMode == IngestorOnly {
-		var errs = make([]error, 0, len(data))
-		for _, di := range data {
-			err := h.writer.Write(ctx, di.tenant, di.wreq.Timeseries)
-			if err != nil {
-				level.Debug(h.logger).Log("msg", "failed to write to local TSDB", "err", err, "tenant", di.tenant)
-
-				errs = append(errs, fmt.Errorf("writing %s data to local TSDB: %w", di.tenant, err))
-			}
+		err := writeTenantTuples(ctx, h.writer, tuples)
+		if err != nil {
+			level.Debug(h.logger).Log("msg", "failed to write to local TSDB", "err", err)
 		}
-
-		if len(errs) > 0 {
-			returnErr := errs[0]
-			err := errors.Unwrap(returnErr)
-
-			if len(errs) > 1 {
-				returnErr = fmt.Errorf("got %d errors while writing to multiple tenants, first one: %w", len(errs), returnErr)
-			}
-
-			switch cause := errors.Cause(err); cause {
-			case nil:
-				panic("BUG: errors.Cause returned nil on a non-nil error")
-			default:
-				if isNotReady(cause) {
-					return nil, status.Error(codes.Unavailable, returnErr.Error())
-				}
-				if isConflict(cause) {
-					return nil, status.Error(codes.AlreadyExists, returnErr.Error())
-				}
-				return nil, status.Error(codes.Internal, returnErr.Error())
-			}
+		switch cause := errors.Cause(err); {
+		case err == nil:
+			return &storepb.WriteResponse{}, nil
+		case isNotReady(cause), isUnavailable(cause):
+			return nil, status.Error(codes.Unavailable, err.Error())
+		case isConflict(cause):
+			return nil, status.Error(codes.AlreadyExists, err.Error())
+		default:
+			return nil, status.Error(codes.Internal, err.Error())
 		}
+	}
 
-		return &storepb.WriteResponse{}, nil
-
+	data := make([]wreqTenantTuple, 0, len(tuples))
+	for _, t := range tuples {
+		data = append(data, wreqTenantTuple{
+			wreq:   &prompb.WriteRequest{Timeseries: t.Timeseries},
+			tenant: t.Tenant,
+		})
 	}
 
 	_, err := h.handleRequest(ctx, uint64(r.Replica), data)
@@ -1972,14 +1985,8 @@ func (lw *localAsyncWriter) Close() error {
 }
 
 func (lw *localAsyncWriter) RemoteWrite(ctx context.Context, in *storepb.WriteRequest, opts ...grpc.CallOption) (*storepb.WriteResponse, error) {
-	if len(in.TimeseriesTenantData) == 0 {
-		panic("BUG: localAsyncWriter.RemoteWrite called without TimeseriesTenantData")
-	}
-
-	for _, ts := range in.TimeseriesTenantData {
-		if err := lw.w.Write(ctx, ts.Tenant, ts.Timeseries); err != nil {
-			return nil, errors.Wrap(err, "writing locally")
-		}
+	if err := writeTenantTuples(ctx, lw.w, tenantTuples(in)); err != nil {
+		return nil, errors.Wrap(err, "writing locally")
 	}
 
 	return &storepb.WriteResponse{}, nil

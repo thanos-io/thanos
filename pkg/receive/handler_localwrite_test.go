@@ -15,9 +15,12 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	"github.com/prometheus/prometheus/model/labels"
 	"github.com/prometheus/prometheus/storage"
+	"github.com/prometheus/prometheus/tsdb"
 
 	"github.com/thanos-io/thanos/pkg/extkingpin"
 	"github.com/thanos-io/thanos/pkg/store/labelpb"
@@ -208,7 +211,7 @@ func (p *singleClientPeers) Close() error                 { return nil }
 
 // TestReceiveMultiTenantSplitWritesOnce drives a single remote-write request
 // whose series belong to two tenants (resolved via the split-tenant label)
-// through the handler and asserts the fanout splits the data per tenant but
+// through the handler with multi-tenant writes enabled and asserts the fanout splits the data per tenant but
 // emits exactly one write to the destination carrying both tenants.
 func TestReceiveMultiTenantSplitWritesOnce(t *testing.T) {
 	t.Parallel()
@@ -221,6 +224,7 @@ func TestReceiveMultiTenantSplitWritesOnce(t *testing.T) {
 	defer h.Close()
 
 	h.splitTenantLabelName = tenantLabel
+	h.options.MultiTenantWrites = true
 	rec := &recordingWriteClient{lw: &localAsyncWriter{w: h.writer}}
 	h.peers = &singleClientPeers{c: rec}
 
@@ -257,5 +261,141 @@ func TestReceiveMultiTenantSplitWritesOnce(t *testing.T) {
 
 	for _, metric := range []string{"metric_a", "metric_b", "metric_c"} {
 		require.Lenf(t, fa.Get(labels.FromStrings("__name__", metric)), 1, "series %s was not persisted exactly once", metric)
+	}
+}
+
+// tenantAppendables is a TenantStorage with a separate appendable for each tenant.
+type tenantAppendables map[string]*fakeAppendable
+
+func (t tenantAppendables) TenantAppendable(tenant string) (Appendable, error) {
+	app, ok := t[tenant]
+	if !ok {
+		return nil, errors.Errorf("unexpected tenant %q", tenant)
+	}
+	return app, nil
+}
+
+// legacyWriteClient behaves like a Receiver up to v0.42: it only knows the single-tenant
+// fields of the request and ignores the multi-tenant one.
+type legacyWriteClient struct {
+	recordingWriteClient
+	w *Writer
+}
+
+func (c *legacyWriteClient) RemoteWriteAsync(ctx context.Context, in *storepb.WriteRequest, er endpointReplica, seriesIDs []int, responses chan writeResponse, cb func(error)) {
+	c.mu.Lock()
+	c.reqs = append(c.reqs, in)
+	c.mu.Unlock()
+
+	err := c.w.Write(ctx, in.Tenant, in.Timeseries)
+	responses <- writeResponse{er: er, err: err, seriesIDs: seriesIDs}
+	cb(err)
+}
+
+func (c *legacyWriteClient) TryRemoteWriteAsync(ctx context.Context, in *storepb.WriteRequest, er endpointReplica, seriesIDs []int, responses chan writeResponse, cb func(error)) bool {
+	c.RemoteWriteAsync(ctx, in, er, seriesIDs, responses, cb)
+	return true
+}
+
+// TestReceiveForwardsToLegacyReceivers ensures that Receivers which do not know the
+// multi-tenant request field store all forwarded series, so rolling upgrades are safe.
+func TestReceiveForwardsToLegacyReceivers(t *testing.T) {
+	t.Parallel()
+
+	const tenantLabel = "thanos_tenant_id"
+
+	for _, tc := range []struct {
+		name              string
+		multiTenantWrites bool
+		tenants           []string
+	}{
+		{name: "single tenant", tenants: []string{"tenant-a"}},
+		{name: "single tenant with multi-tenant writes enabled", multiTenantWrites: true, tenants: []string{"tenant-a"}},
+		{name: "multiple tenants", tenants: []string{"tenant-a", "tenant-b", "tenant-c"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			apps := tenantAppendables{}
+			wreq := &prompb.WriteRequest{}
+			for _, tenant := range tc.tenants {
+				apps[tenant] = &fakeAppendable{appender: newFakeAppender(nil, nil, nil)}
+				wreq.Timeseries = append(wreq.Timeseries, prompb.TimeSeries{
+					Labels:  labelpb.ZLabelsFromPromLabels(labels.FromStrings("__name__", "metric", tenantLabel, tenant)),
+					Samples: []prompb.Sample{{Value: 1, Timestamp: 10}},
+				})
+			}
+
+			h := newLocalWriteHandler(t, []Endpoint{newUniqueEndpoint()}, []*fakeAppendable{{}})
+			defer h.Close()
+			h.splitTenantLabelName = tenantLabel
+			h.options.MultiTenantWrites = tc.multiTenantWrites
+			legacy := &legacyWriteClient{w: NewWriter(log.NewNopLogger(), apps, &WriterOptions{})}
+			h.peers = &singleClientPeers{c: legacy}
+
+			rec, err := makeRequest(h, "default", wreq)
+			require.NoError(t, err)
+			require.Equalf(t, http.StatusOK, rec.Code, "unexpected status; body: %s", rec.Body.String())
+
+			require.Len(t, legacy.reqs, len(tc.tenants))
+			for tenant, app := range apps {
+				require.Lenf(t, app.appender.(*fakeAppender).Get(labels.FromStrings("__name__", "metric")), 1, "series of %s was lost", tenant)
+			}
+		})
+	}
+}
+
+// TestMultiTenantWriteIsolatesTenants ensures that a failing tenant neither prevents the data of
+// the other tenants from being written nor hides that another tenant's write has to be retried.
+func TestMultiTenantWriteIsolatesTenants(t *testing.T) {
+	t.Parallel()
+
+	conflict := func() *fakeAppendable {
+		return &fakeAppendable{appender: newFakeAppender(func() error { return storage.ErrOutOfBounds }, nil, nil)}
+	}
+	notReady := func() *fakeAppendable {
+		return &fakeAppendable{appenderErr: func() error { return tsdb.ErrNotReady }}
+	}
+
+	for _, tc := range []struct {
+		name     string
+		failing  []*fakeAppendable
+		expCause error
+		expCode  codes.Code
+	}{
+		{name: "conflict", failing: []*fakeAppendable{conflict()}, expCause: errConflict, expCode: codes.AlreadyExists},
+		{name: "conflict before not ready", failing: []*fakeAppendable{conflict(), notReady()}, expCause: errNotReady, expCode: codes.Unavailable},
+		{name: "not ready before conflict", failing: []*fakeAppendable{notReady(), conflict()}, expCause: errNotReady, expCode: codes.Unavailable},
+	} {
+		for _, path := range []string{"local", "ingestor"} {
+			t.Run(tc.name+"/"+path, func(t *testing.T) {
+				healthy := newFakeAppender(nil, nil, nil)
+				apps := tenantAppendables{"healthy": {appender: healthy}}
+				req := &storepb.WriteRequest{}
+				for i, app := range tc.failing {
+					tenant := string(rune('a' + i))
+					apps[tenant] = app
+					req.TimeseriesTenantData = append(req.TimeseriesTenantData, storepb.TimeSeriesTenantTuple{Tenant: tenant, Timeseries: makeSeriesWithValues(1)})
+				}
+				series := makeSeriesWithValues(1)
+				req.TimeseriesTenantData = append(req.TimeseriesTenantData, storepb.TimeSeriesTenantTuple{Tenant: "healthy", Timeseries: series})
+				w := NewWriter(log.NewNopLogger(), apps, &WriterOptions{})
+
+				if path == "local" {
+					_, err := (&localAsyncWriter{w: w}).RemoteWrite(t.Context(), req)
+					require.Equal(t, tc.expCause, errors.Cause(err))
+				} else {
+					h := newLocalWriteHandler(t, []Endpoint{newUniqueEndpoint()}, []*fakeAppendable{{}})
+					defer h.Close()
+					h.receiverMode = IngestorOnly
+					h.writer = w
+					_, err := h.RemoteWrite(t.Context(), req)
+					require.Equal(t, tc.expCode, status.Code(err))
+				}
+
+				lset := labelpb.ZLabelsToPromLabels(series[0].Labels)
+				require.Len(t, healthy.Get(lset), len(series[0].Samples), "data of the healthy tenant was lost")
+			})
+		}
 	}
 }
