@@ -2172,7 +2172,7 @@ func (s *BucketStore) LabelValues(ctx context.Context, req *storepb.LabelValuesR
 					return errors.Wrapf(err, "index header label values for block %s", b.meta.ULID)
 				}
 				// BinaryReader.LabelValues returns yoloStrings into the index-header mmap, which are
-				// read again by strutil.MergeSlices and gRPC marshalling after indexr.Close() lets the
+				// read again by strutil.MergeSlices and gRPC marshaling after indexr.Close() lets the
 				// block be closed. Copy them first. This does not guard against LazyBinaryReader idle
 				// unload, which does not wait for indexr.
 				// Values are sorted, so values past the limit would be dropped by MergeSlices anyway.
