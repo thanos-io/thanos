@@ -70,7 +70,7 @@ func NewCapNProtoHandler(reg prometheus.Registerer, logger log.Logger, writer *C
 func (c CapNProtoHandler) Write(ctx context.Context, call writecapnp.Writer_write) error {
 	call.Go()
 
-	writeGate := c.limiter.WriteGate()
+	writeGate := c.limiter.ReplicationWriteGate()
 	if err := writeGate.Start(ctx); err != nil {
 		level.Debug(c.logger).Log("msg", "write gate wait aborted", "err", err)
 		result, allocErr := call.AllocResults()
