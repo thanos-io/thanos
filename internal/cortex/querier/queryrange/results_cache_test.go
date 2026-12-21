@@ -1121,12 +1121,14 @@ func TestResultsCacheLowerStepExtentsOffRequestGrid(t *testing.T) {
 	const (
 		second = int64(1000)
 		minute = 60 * second
+		hour   = 60 * minute
 	)
 	type timeRange struct{ start, end int64 }
 
 	for _, tc := range []struct {
 		name             string
 		start, end       int64
+		step             int64 // Defaults to a minute.
 		extents          []timeRange
 		expectedRequests []timeRange
 	}{
@@ -1134,27 +1136,27 @@ func TestResultsCacheLowerStepExtentsOffRequestGrid(t *testing.T) {
 			name:             "extent ends on the grid",
 			end:              20 * minute,
 			extents:          []timeRange{{0, 10 * minute}},
-			expectedRequests: []timeRange{{10 * minute, 20 * minute}},
+			expectedRequests: []timeRange{{11 * minute, 20 * minute}},
 		},
 		{
 			name:             "extent ends off the grid",
 			end:              20 * minute,
 			extents:          []timeRange{{0, 10*minute + 15*second}},
-			expectedRequests: []timeRange{{10 * minute, 20 * minute}},
+			expectedRequests: []timeRange{{11 * minute, 20 * minute}},
 		},
 		{
 			name:             "extent ends off the grid and request starts off the epoch grid",
 			start:            30 * second,
 			end:              20*minute + 30*second,
 			extents:          []timeRange{{0, 10*minute + 15*second}},
-			expectedRequests: []timeRange{{9*minute + 30*second, 20*minute + 30*second}},
+			expectedRequests: []timeRange{{10*minute + 30*second, 20*minute + 30*second}},
 		},
 		{
 			name:    "gap between extents that are off the grid",
 			end:     20 * minute,
 			extents: []timeRange{{0, 6*minute + 45*second}, {10*minute + 15*second, 20 * minute}},
 			expectedRequests: []timeRange{
-				{6 * minute, 10*minute + 15*second},
+				{7 * minute, 10*minute + 15*second},
 			},
 		},
 		{
@@ -1163,13 +1165,42 @@ func TestResultsCacheLowerStepExtentsOffRequestGrid(t *testing.T) {
 			extents: []timeRange{{5*minute + 15*second, 12*minute + 30*second}},
 			expectedRequests: []timeRange{
 				{0, 5*minute + 15*second},
-				{12 * minute, 20 * minute},
+				{13 * minute, 20 * minute},
 			},
 		},
 		{
 			name:    "extent ends after the request",
+			end:     20*minute + 30*second,
+			extents: []timeRange{{0, 20*minute + 45*second}},
+		},
+		{
+			name:             "only the last step is missing",
+			end:              20 * minute,
+			extents:          []timeRange{{0, 19*minute + 15*second}},
+			expectedRequests: []timeRange{{20 * minute, 20 * minute}},
+		},
+		{
+			name:             "extent is between two steps",
+			end:              6 * hour,
+			step:             hour,
+			extents:          []timeRange{{10 * minute, 20 * minute}},
+			expectedRequests: []timeRange{{0, 6 * hour}},
+		},
+		{
+			name:             "extent starts after the last step of the request",
+			end:              20*minute + 30*second,
+			extents:          []timeRange{{0, 10 * minute}, {20*minute + 15*second, 30 * minute}},
+			expectedRequests: []timeRange{{11 * minute, 20*minute + 30*second}},
+		},
+		{
+			name:    "gap between extents does not contain a step",
 			end:     20 * minute,
-			extents: []timeRange{{0, 20*minute + 15*second}},
+			extents: []timeRange{{0, 10*minute + 15*second}, {10*minute + 45*second, 20 * minute}},
+		},
+		{
+			name:    "extents after the last step are ignored",
+			end:     20*minute + 30*second,
+			extents: []timeRange{{0, 20*minute + 15*second}, {20*minute + 15*second, 30 * minute}},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1198,7 +1229,11 @@ func TestResultsCacheLowerStepExtentsOffRequestGrid(t *testing.T) {
 			})).(*resultsCache)
 			ctx := user.InjectOrgID(context.Background(), "1")
 
-			req := &PrometheusRequest{Path: "/api/v1/query_range", Start: tc.start, End: tc.end, Step: minute, Query: "up"}
+			step := minute
+			if tc.step != 0 {
+				step = tc.step
+			}
+			req := &PrometheusRequest{Path: "/api/v1/query_range", Start: tc.start, End: tc.end, Step: step, Query: "up"}
 			extents := make([]Extent, 0, len(tc.extents))
 			for _, e := range tc.extents {
 				extents = append(extents, mkExtentWithStep(e.start, e.end, 15*second))
@@ -1207,7 +1242,7 @@ func TestResultsCacheLowerStepExtentsOffRequestGrid(t *testing.T) {
 
 			resp, err := rc.Do(ctx, req)
 			require.NoError(t, err)
-			require.Equal(t, mkAPIResponse(tc.start, tc.end, minute), resp)
+			require.Equal(t, mkAPIResponse(tc.start, tc.end, step), resp)
 			require.ElementsMatch(t, tc.expectedRequests, requests)
 		})
 	}
