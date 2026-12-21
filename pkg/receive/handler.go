@@ -54,6 +54,7 @@ import (
 	"github.com/thanos-io/thanos/internal/cortex/util"
 	"github.com/thanos-io/thanos/pkg/api"
 	statusapi "github.com/thanos-io/thanos/pkg/api/status"
+	"github.com/thanos-io/thanos/pkg/block"
 	"github.com/thanos-io/thanos/pkg/logging"
 	"github.com/thanos-io/thanos/pkg/receive/writecapnp"
 
@@ -127,7 +128,7 @@ type Options struct {
 	ForwardTimeout          time.Duration
 	MaxBackoff              time.Duration
 	MaxArtificialDelay      time.Duration
-	RelabelConfigs          []*relabel.Config
+	RelabelConfigs          map[string]block.RelabelConfigs
 	TSDBStats               TSDBStats
 	Limiter                 *Limiter
 	AsyncForwardWorkerCount uint
@@ -755,7 +756,7 @@ func (h *Handler) handleWriteRequestHTTP(ctx context.Context, w http.ResponseWri
 	}
 
 	// Apply relabeling configs.
-	h.relabel(wreq)
+	h.relabel(wreq, tenantHTTP)
 	if len(wreq.Timeseries) == 0 {
 		level.Debug(tLogger).Log("msg", "remote write request dropped due to relabeling.")
 		return nil
@@ -1510,21 +1511,43 @@ func (h *Handler) RemoteWrite(ctx context.Context, r *storepb.WriteRequest) (*st
 }
 
 // relabel relabels the time series labels in the remote write request.
-func (h *Handler) relabel(wreq *prompb.WriteRequest) {
+func (h *Handler) relabel(wreq *prompb.WriteRequest, tenant string) {
 	if len(h.options.RelabelConfigs) == 0 {
 		return
 	}
 	timeSeries := make([]prompb.TimeSeries, 0, len(wreq.Timeseries))
 	lb := labels.NewBuilder(labels.EmptyLabels())
 	for _, ts := range wreq.Timeseries {
-		lb.Reset(labelpb.ZLabelsToPromLabels(ts.Labels))
-		if !relabel.ProcessBuilder(lb, h.options.RelabelConfigs...) {
-			continue
+		lbls := labelpb.ZLabelsToPromLabels(ts.Labels)
+		if relabelConfigs := h.relabelConfigsFor(tenant, lbls); len(relabelConfigs) > 0 {
+			lb.Reset(lbls)
+			if !relabel.ProcessBuilder(lb, relabelConfigs...) {
+				continue
+			}
+			ts.Labels = labelpb.ZLabelsFromPromLabels(lb.Labels())
 		}
-		ts.Labels = labelpb.ZLabelsFromPromLabels(lb.Labels())
 		timeSeries = append(timeSeries, ts)
 	}
 	wreq.Timeseries = timeSeries
+}
+
+// relabelConfigsFor returns the relabel configs of the series tenant, taken from
+// the split tenant label before relabeling when present. Tenants without specific
+// relabel configs use the ones under block.DefaultTenantRelabelConfigKey.
+func (h *Handler) relabelConfigsFor(tenant string, lbls labels.Labels) block.RelabelConfigs {
+	// Skip resolving the tenant when the same relabel configs apply to every tenant.
+	if defaultCfgs, ok := h.options.RelabelConfigs[block.DefaultTenantRelabelConfigKey]; ok && len(h.options.RelabelConfigs) == 1 {
+		return defaultCfgs
+	}
+	if h.splitTenantLabelName != "" {
+		if splitTenant := lbls.Get(h.splitTenantLabelName); splitTenant != "" {
+			tenant = splitTenant
+		}
+	}
+	if relabelConfigs, ok := h.options.RelabelConfigs[tenant]; ok {
+		return relabelConfigs
+	}
+	return h.options.RelabelConfigs[block.DefaultTenantRelabelConfigKey]
 }
 
 // isConflict returns whether or not the given error represents a conflict.

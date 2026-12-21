@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"sort"
+	"strings"
 	"testing"
 	"time"
 
@@ -24,6 +25,8 @@ import (
 	"github.com/pkg/errors"
 	"github.com/prometheus/client_golang/prometheus"
 	promtest "github.com/prometheus/client_golang/prometheus/testutil"
+	prommodel "github.com/prometheus/common/model"
+	"github.com/prometheus/prometheus/model/relabel"
 	"github.com/prometheus/prometheus/tsdb"
 	"github.com/thanos-io/objstore"
 	"github.com/thanos-io/objstore/objtesting"
@@ -1303,6 +1306,228 @@ func Test_ParseRelabelConfig(t *testing.T) {
     `), SelectorSupportedRelabelActions)
 	testutil.NotOk(t, err)
 	testutil.Equals(t, "unsupported relabel action: labelmap", err.Error())
+
+	_, err = ParseRelabelConfig([]byte(`
+    - action: drop
+      regex: "A"
+    -
+    `), nil)
+	testutil.NotOk(t, err)
+	testutil.Equals(t, "relabel config at index 1 is empty", err.Error())
+}
+
+func Test_NewRelabelConfigs(t *testing.T) {
+	t.Run("validates and sets name validation scheme", func(t *testing.T) {
+		cfg := &relabel.Config{
+			SourceLabels: prommodel.LabelNames{"__name__"},
+			Action:       relabel.Drop,
+			Regex:        relabel.MustNewRegexp("a"),
+		}
+		cfgs, err := NewRelabelConfigs([]*relabel.Config{cfg}, nil)
+		testutil.Ok(t, err)
+		testutil.Equals(t, RelabelConfigs{cfg}, cfgs)
+		testutil.Equals(t, prommodel.UTF8Validation, cfgs[0].NameValidationScheme)
+	})
+
+	t.Run("rejects empty entry", func(t *testing.T) {
+		_, err := NewRelabelConfigs([]*relabel.Config{nil}, nil)
+		testutil.NotOk(t, err)
+		testutil.Equals(t, "relabel config at index 0 is empty", err.Error())
+	})
+
+	t.Run("rejects unsupported action", func(t *testing.T) {
+		_, err := NewRelabelConfigs([]*relabel.Config{{Action: relabel.LabelMap, Regex: relabel.MustNewRegexp("(.*)"), Replacement: "$1"}}, SelectorSupportedRelabelActions)
+		testutil.NotOk(t, err)
+		testutil.Equals(t, "unsupported relabel action: labelmap", err.Error())
+	})
+}
+
+func Test_ParseRelabelConfigWithTenants(t *testing.T) {
+	t.Run("empty content returns no config", func(t *testing.T) {
+		relabelConfigs, err := ParseRelabelConfigWithTenants(nil, nil)
+		testutil.Ok(t, err)
+		testutil.Assert(t, relabelConfigs == nil, "expected nil config")
+
+		relabelConfigs, err = ParseRelabelConfigWithTenants([]byte(""), nil)
+		testutil.Ok(t, err)
+		testutil.Assert(t, relabelConfigs == nil, "expected nil config")
+	})
+
+	t.Run("list format is returned under the default key", func(t *testing.T) {
+		content := []byte(`
+- source_labels: [__name__]
+  action: drop
+  regex: "global_drop_.*"
+`)
+		relabelConfigs, err := ParseRelabelConfigWithTenants(content, nil)
+		testutil.Ok(t, err)
+		testutil.Equals(t, 1, len(relabelConfigs))
+		defaultCfgs := relabelConfigs[DefaultTenantRelabelConfigKey]
+		testutil.Equals(t, 1, len(defaultCfgs))
+		testutil.Equals(t, relabel.Drop, defaultCfgs[0].Action)
+		testutil.Equals(t, prommodel.LabelNames{"__name__"}, defaultCfgs[0].SourceLabels)
+	})
+
+	t.Run("per-tenant map format", func(t *testing.T) {
+		content := []byte(`
+tenant-a:
+  - source_labels: [__name__]
+    action: drop
+    regex: "tenant_a_drop_.*"
+tenant-b:
+  - source_labels: [__name__]
+    action: keep
+    regex: "tenant_b_keep_.*"
+`)
+		relabelConfigs, err := ParseRelabelConfigWithTenants(content, nil)
+		testutil.Ok(t, err)
+		testutil.Equals(t, 2, len(relabelConfigs))
+		_, ok := relabelConfigs[DefaultTenantRelabelConfigKey]
+		testutil.Assert(t, !ok, "expected no default config")
+		testutil.Equals(t, 1, len(relabelConfigs["tenant-a"]))
+		testutil.Equals(t, relabel.Drop, relabelConfigs["tenant-a"][0].Action)
+		testutil.Equals(t, relabel.Keep, relabelConfigs["tenant-b"][0].Action)
+	})
+
+	t.Run("per-tenant empty list is allowed", func(t *testing.T) {
+		content := []byte(`
+tenant-a: []
+tenant-b:
+`)
+		relabelConfigs, err := ParseRelabelConfigWithTenants(content, nil)
+		testutil.Ok(t, err)
+		testutil.Equals(t, 2, len(relabelConfigs))
+		testutil.Equals(t, 0, len(relabelConfigs["tenant-a"]))
+		testutil.Equals(t, 0, len(relabelConfigs["tenant-b"]))
+	})
+
+	t.Run("empty global entry is rejected", func(t *testing.T) {
+		content := []byte(`
+- source_labels: [__name__]
+  action: drop
+  regex: "a"
+-
+`)
+		_, err := ParseRelabelConfigWithTenants(content, nil)
+		testutil.NotOk(t, err)
+		testutil.Equals(t, "relabel config at index 1 is empty", err.Error())
+	})
+
+	t.Run("empty per-tenant entry is rejected", func(t *testing.T) {
+		content := []byte(`
+tenant-a:
+  - null
+`)
+		_, err := ParseRelabelConfigWithTenants(content, nil)
+		testutil.NotOk(t, err)
+		testutil.Equals(t, `tenant "tenant-a": relabel config at index 0 is empty`, err.Error())
+	})
+
+	t.Run("invalid global config fails validation", func(t *testing.T) {
+		// hashmod with no modulus is invalid.
+		content := []byte(`
+- action: hashmod
+  source_labels: [__name__]
+  target_label: shard
+`)
+		_, err := ParseRelabelConfigWithTenants(content, nil)
+		testutil.NotOk(t, err)
+	})
+
+	t.Run("invalid per-tenant config fails validation", func(t *testing.T) {
+		content := []byte(`
+tenant-a:
+  - action: hashmod
+    source_labels: [__name__]
+    target_label: shard
+`)
+		_, err := ParseRelabelConfigWithTenants(content, nil)
+		testutil.NotOk(t, err)
+	})
+
+	t.Run("unknown action in global config reports the actual error", func(t *testing.T) {
+		content := []byte(`
+- action: bogus
+  source_labels: [__name__]
+`)
+		_, err := ParseRelabelConfigWithTenants(content, nil)
+		testutil.NotOk(t, err)
+		testutil.Equals(t, `parsing relabel configuration: unknown relabel action "bogus"`, err.Error())
+	})
+
+	t.Run("invalid regex in global config reports the actual error", func(t *testing.T) {
+		content := []byte(`
+- action: drop
+  source_labels: [__name__]
+  regex: "("
+`)
+		_, err := ParseRelabelConfigWithTenants(content, nil)
+		testutil.NotOk(t, err)
+		testutil.Assert(t, strings.Contains(err.Error(), "error parsing regexp"), "unexpected error: %v", err)
+	})
+
+	t.Run("unknown action in per-tenant config reports the actual error", func(t *testing.T) {
+		content := []byte(`
+tenant-a:
+  - action: bogus
+    source_labels: [__name__]
+`)
+		_, err := ParseRelabelConfigWithTenants(content, nil)
+		testutil.NotOk(t, err)
+		testutil.Equals(t, `parsing relabel configuration: unknown relabel action "bogus"`, err.Error())
+	})
+
+	t.Run("default key holds the default configs", func(t *testing.T) {
+		content := []byte(`
+default:
+  - source_labels: [__name__]
+    action: drop
+    regex: "default_drop_.*"
+tenant-a:
+  - source_labels: [__name__]
+    action: keep
+    regex: "tenant_a_keep_.*"
+`)
+		relabelConfigs, err := ParseRelabelConfigWithTenants(content, nil)
+		testutil.Ok(t, err)
+		testutil.Equals(t, 2, len(relabelConfigs))
+		testutil.Equals(t, relabel.Drop, relabelConfigs[DefaultTenantRelabelConfigKey][0].Action)
+		testutil.Equals(t, relabel.Keep, relabelConfigs["tenant-a"][0].Action)
+	})
+
+	t.Run("invalid default config fails validation", func(t *testing.T) {
+		content := []byte(`
+default:
+  - action: labelmap
+    regex: "(.*)"
+`)
+		_, err := ParseRelabelConfigWithTenants(content, SelectorSupportedRelabelActions)
+		testutil.NotOk(t, err)
+		testutil.Equals(t, `tenant "default": unsupported relabel action: labelmap`, err.Error())
+	})
+
+	t.Run("scalar content is rejected", func(t *testing.T) {
+		_, err := ParseRelabelConfigWithTenants([]byte(`foo`), nil)
+		testutil.NotOk(t, err)
+		testutil.Equals(t, "parsing relabel configuration: expected a list of relabel configs or a map of tenant ID to relabel configs", err.Error())
+	})
+
+	t.Run("unsupported per-tenant action is rejected", func(t *testing.T) {
+		content := []byte(`
+tenant-a:
+  - action: labelmap
+    regex: "(.*)"
+`)
+		_, err := ParseRelabelConfigWithTenants(content, SelectorSupportedRelabelActions)
+		testutil.NotOk(t, err)
+		testutil.Equals(t, `tenant "tenant-a": unsupported relabel action: labelmap`, err.Error())
+	})
+
+	t.Run("malformed yaml is rejected", func(t *testing.T) {
+		content := []byte(`::: not valid yaml :::`)
+		_, err := ParseRelabelConfigWithTenants(content, nil)
+		testutil.NotOk(t, err)
+	})
 }
 
 func TestDeletionMarkFilter_HoldsOntoMarks(t *testing.T) {
