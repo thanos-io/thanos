@@ -507,6 +507,7 @@ func runReceive(
 				defer statusProber.NotHealthy(err)
 
 				srv.Shutdown(err)
+				webHandler.Close()
 			},
 		)
 	}

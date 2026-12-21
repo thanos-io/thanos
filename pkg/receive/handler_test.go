@@ -2168,6 +2168,7 @@ func TestHandlerShutdownWaitsForInFlightRequests(t *testing.T) {
 				start := time.Now()
 				h.Shutdown(gracePeriod, nil)
 				elapsed := time.Since(start)
+				h.Close()
 
 				testutil.Equals(t, http.ErrServerClosed, <-serveErr)
 				if tc.expErr {

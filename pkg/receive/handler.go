@@ -488,11 +488,11 @@ func (h *Handler) Close() {
 	runutil.CloseWithLogOnErr(h.logger, h.httpSrv, "receive HTTP server")
 }
 
-// Shutdown waits up to gracePeriod for in-flight requests and then stops the Handler.
-// Peers stay open until in-flight requests are done, but forwards still queued after quorum was reached may be dropped.
+// Shutdown waits up to gracePeriod for in-flight requests and then closes the HTTP server.
+// Peers stay open, so writes over gRPC still work. Call Close to close them.
 func (h *Handler) Shutdown(gracePeriod time.Duration, err error) {
 	httpserver.Shutdown(h.logger, h.httpSrv, gracePeriod, err)
-	h.Close()
+	runutil.CloseWithLogOnErr(h.logger, h.httpSrv, "receive HTTP server")
 }
 
 // Run serves the HTTP endpoints.
