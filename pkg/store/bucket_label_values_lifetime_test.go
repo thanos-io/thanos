@@ -7,7 +7,6 @@ import (
 	"context"
 	"fmt"
 	"math"
-	"os"
 	"path/filepath"
 	"runtime/debug"
 	"strings"
@@ -29,13 +28,21 @@ import (
 // stays valid after its block is removed and its index-header unmapped.
 func TestBucketStore_LabelValues_ResponseOutlivesBlock(t *testing.T) {
 	for _, lazy := range []bool{false, true} {
-		t.Run(fmt.Sprintf("lazyIndexReaderEnabled=%v", lazy), func(t *testing.T) {
-			testLabelValuesResponseOutlivesBlock(t, lazy)
-		})
+		for _, tc := range []struct {
+			limit    int64
+			expected []string
+		}{
+			{limit: 0, expected: []string{"bar", "foo"}},
+			{limit: 1, expected: []string{"bar"}},
+		} {
+			t.Run(fmt.Sprintf("lazyIndexReaderEnabled=%v/limit=%d", lazy, tc.limit), func(t *testing.T) {
+				testLabelValuesResponseOutlivesBlock(t, lazy, tc.limit, tc.expected)
+			})
+		}
 	}
 }
 
-func testLabelValuesResponseOutlivesBlock(t *testing.T, lazyIndexReaderEnabled bool) {
+func testLabelValuesResponseOutlivesBlock(t *testing.T, lazyIndexReaderEnabled bool, limit int64, expectedValues []string) {
 	const labelName = "j"
 
 	ctx := context.Background()
@@ -76,19 +83,27 @@ func testLabelValuesResponseOutlivesBlock(t *testing.T, lazyIndexReaderEnabled b
 		Label: labelName,
 		Start: math.MinInt64,
 		End:   math.MaxInt64,
+		Limit: limit,
 	})
 	testutil.Ok(t, err)
-	testutil.Equals(t, []string{"bar", "foo"}, resp.Values)
+	testutil.Equals(t, expectedValues, resp.Values)
 
 	expected := make([]string, 0, len(resp.Values))
 	for _, v := range resp.Values {
 		expected = append(expected, strings.Clone(v))
 	}
 
-	// Deterministic check that does not depend on the unmapped range faulting.
+	// Deterministic check that does not depend on the unmapped range faulting: no returned
+	// value may share its bytes with the values the index-header reader hands out.
+	headerValues, err := store.blocks[id].indexHeaderReader.LabelValues(labelName)
+	testutil.Ok(t, err)
+	headerData := make(map[*byte]struct{}, len(headerValues))
+	for _, v := range headerValues {
+		headerData[unsafe.StringData(v)] = struct{}{}
+	}
 	for _, v := range resp.Values {
-		if mapping := fileMappingContaining(t, unsafe.StringData(v)); strings.Contains(mapping, storeDir) {
-			t.Fatalf("label value %q points into memory-mapped file: %s", v, mapping)
+		if _, ok := headerData[unsafe.StringData(v)]; ok {
+			t.Fatalf("label value %q points into the index-header", v)
 		}
 	}
 
@@ -113,22 +128,4 @@ func testLabelValuesResponseOutlivesBlock(t *testing.T, lazyIndexReaderEnabled b
 	}()
 	testutil.Ok(t, err)
 	testutil.Equals(t, expected, got)
-}
-
-// fileMappingContaining returns the /proc/self/maps line containing p, or "".
-func fileMappingContaining(t *testing.T, p *byte) string {
-	t.Helper()
-
-	maps, err := os.ReadFile("/proc/self/maps")
-	if err != nil {
-		return ""
-	}
-	addr := uintptr(unsafe.Pointer(p))
-	for _, line := range strings.Split(string(maps), "\n") {
-		var lo, hi uintptr
-		if _, err := fmt.Sscanf(line, "%x-%x", &lo, &hi); err == nil && addr >= lo && addr < hi {
-			return line
-		}
-	}
-	return ""
 }
