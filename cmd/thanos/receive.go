@@ -308,6 +308,7 @@ func runReceive(
 		OtlpResourceAttributes:  conf.otlpResourceAttributes,
 		RetryAfterBackoff:       time.Duration(*conf.retryAfterBackoff),
 		RetryAfterJitter:        conf.retryAfterJitter,
+		MultiTenantWrites:       conf.multiTenantWrites,
 	})
 
 	grpcProbe := prober.NewGRPC()
@@ -926,6 +927,7 @@ type receiveConfig struct {
 	grpcServiceConfig   string
 	retryAfterBackoff   *model.Duration
 	retryAfterJitter    float64
+	multiTenantWrites   bool
 
 	tsdbMinBlockDuration         *model.Duration
 	tsdbMaxBlockDuration         *model.Duration
@@ -1166,6 +1168,8 @@ func (rc *receiveConfig) registerFlag(cmd extkingpin.FlagClause) {
 	rc.retryAfterBackoff = extkingpin.ModelDuration(cmd.Flag("receive.retry-after-backoff", "Backoff duration for the Retry-After header returned on 429 (active-series-limiting exceeded) and 503 (quorum unavailable) responses.").Default("5s"))
 
 	cmd.Flag("receive.retry-after-jitter", "Fraction of the backoff duration to use as random jitter for the Retry-After header (e.g. 0.5 = ±50%).").Default("0.5").Float64Var(&rc.retryAfterJitter)
+
+	cmd.Flag("receive.multi-tenant-writes", "Send the data of multiple tenants to another Receiver in one request instead of one request per tenant. This improves throughput when using --receive.split-tenant-label-name. Warning: enable this only once all Receivers run v0.43.0 or newer; older versions acknowledge such requests without storing the data. Disable it before rolling back.").Default("false").BoolVar(&rc.multiTenantWrites)
 
 	rc.tsdbBlockReloadInterval = extkingpin.ModelDuration(cmd.Flag("tsdb.block-reload-interval",
 		"Interval at which to check for new or removed blocks in storage. This includes head-chunk memory-mapping.",

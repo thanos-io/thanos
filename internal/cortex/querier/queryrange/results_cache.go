@@ -594,6 +594,8 @@ func (s resultsCache) partition(req Request, extents []Extent, stepExtraction st
 	var requests []Request
 	var cachedResponses []Response
 	start := req.GetStart()
+	step := req.GetStep()
+	matchStep := stepExtraction == extractMatchingStep && step > 0
 
 	for _, extent := range extents {
 		// If there is no overlap, ignore this extent.
@@ -611,6 +613,17 @@ func (s resultsCache) partition(req Request, extents []Extent, stepExtraction st
 			continue
 		}
 
+		// Extents cached with a lower step can start and end between two steps of this request.
+		// Find the last step they cover and skip those that do not cover any.
+		var lastStep int64
+		if matchStep {
+			lastStep = min(extent.End, req.GetEnd())
+			lastStep -= (lastStep - req.GetStart()) % step
+			if lastStep < extent.Start {
+				continue
+			}
+		}
+
 		// If there is a bit missing at the front, make a request for that.
 		if start < extent.Start {
 			r := req.WithStartEnd(start, extent.Start)
@@ -622,11 +635,22 @@ func (s resultsCache) partition(req Request, extents []Extent, stepExtraction st
 		}
 		// extract the overlap from the cached extent.
 		cachedResponses = append(cachedResponses, s.extract(req, start, req.GetEnd(), res, stepExtraction))
-		start = extent.End
+		if !matchStep {
+			start = extent.End
+			continue
+		}
+
+		// Continue from the first step the extent does not cover, so that all following samples stay
+		// on the request's step grid.
+		if req.GetEnd()-lastStep < step {
+			return requests, cachedResponses, nil
+		}
+		start = lastStep + step
 	}
 
-	// Lastly, make a request for any data missing at the end.
-	if start < req.GetEnd() {
+	// Lastly, make a request for any data missing at the end. When matching steps, start is a step that
+	// is not covered yet, so it has to be requested even if it is the end of the request.
+	if start < req.GetEnd() || (matchStep && len(cachedResponses) > 0 && start == req.GetEnd()) {
 		r := req.WithStartEnd(start, req.GetEnd())
 		requests = append(requests, r)
 	}

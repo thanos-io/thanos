@@ -28,6 +28,7 @@ type Limiter struct {
 	headSeriesLimiterMtx      sync.Mutex
 	headSeriesLimiter         headSeriesLimiter
 	writeGate                 gate.Gate
+	replicationWriteGate      gate.Gate
 	registerer                prometheus.Registerer
 	configPathOrContent       fileContent
 	logger                    log.Logger
@@ -66,12 +67,13 @@ func (l *Limiter) HeadSeriesLimiter() headSeriesLimiter {
 // registerer.
 func NewLimiter(configFile fileContent, reg prometheus.Registerer, r ReceiverMode, logger log.Logger, configReloadTimer time.Duration) (*Limiter, error) {
 	limiter := &Limiter{
-		writeGate:         gate.NewNoop(),
-		requestLimiter:    &noopRequestLimiter{},
-		headSeriesLimiter: NewNopSeriesLimit(),
-		logger:            logger,
-		receiverMode:      r,
-		configReloadTimer: configReloadTimer,
+		writeGate:            gate.NewNoop(),
+		replicationWriteGate: gate.NewNoop(),
+		requestLimiter:       &noopRequestLimiter{},
+		headSeriesLimiter:    NewNopSeriesLimit(),
+		logger:               logger,
+		receiverMode:         r,
+		configReloadTimer:    configReloadTimer,
 	}
 
 	if reg != nil {
@@ -156,6 +158,14 @@ func (l *Limiter) loadConfig() error {
 			int(maxWriteConcurrency),
 			gate.WriteRequests,
 		)
+		l.replicationWriteGate = gate.New(
+			extprom.WrapRegistererWithPrefix(
+				"thanos_receive_replication_concurrent_",
+				l.registerer,
+			),
+			int(maxWriteConcurrency),
+			gate.WriteRequests,
+		)
 	}
 	l.requestLimiter = newConfigRequestLimiter(
 		l.registerer,
@@ -187,11 +197,20 @@ func (l *Limiter) RequestLimiter() requestLimiter {
 	return l.requestLimiter
 }
 
-// WriteGate is a safe getter for the write gate.
+// WriteGate is a safe getter for the gate of client (HTTP remote write and OTLP) requests.
 func (l *Limiter) WriteGate() gate.Gate {
 	l.RLock()
 	defer l.RUnlock()
 	return l.writeGate
+}
+
+// ReplicationWriteGate is a safe getter for the gate of writes replicated by other Receivers.
+// It must be separate from WriteGate: client requests hold that one while waiting for other
+// Receivers, so sharing it lets Receivers that replicate to each other deadlock.
+func (l *Limiter) ReplicationWriteGate() gate.Gate {
+	l.RLock()
+	defer l.RUnlock()
+	return l.replicationWriteGate
 }
 
 // ParseLimitConfigContent parses the limit configuration from the path or
