@@ -85,6 +85,9 @@ type LazyBinaryReader struct {
 	// Keep track of the last time it was used.
 	usedAt *atomic.Int64
 
+	// Number of callers that pinned the reader. A pinned reader is not unloaded when idle.
+	pinned atomic.Int64
+
 	// If true, index header will be downloaded at query time rather than initialization time.
 	lazyDownload bool
 }
@@ -148,6 +151,21 @@ func (r *LazyBinaryReader) Close() error {
 
 	// Unload without checking if idle.
 	return r.unloadIfIdleSince(0)
+}
+
+// Pin prevents the reader from being unloaded when idle until Unpin is called. Strings
+// returned by the reader, such as LabelValues results, can reference the index-header
+// mmap, so callers that keep using them after the call returns must pin the reader first.
+// Pin does not prevent Close from unloading the reader.
+func (r *LazyBinaryReader) Pin() {
+	r.pinned.Inc()
+}
+
+// Unpin releases a Pin. The reader is considered used at the time of Unpin, so it is not
+// unloaded until it has been idle for the idle timeout again.
+func (r *LazyBinaryReader) Unpin() {
+	r.usedAt.Store(time.Now().UnixNano())
+	r.pinned.Dec()
 }
 
 // IndexVersion implements Reader.
@@ -292,7 +310,7 @@ func (r *LazyBinaryReader) unloadIfIdleSince(ts int64) error {
 	}
 
 	// Do not unloadIfIdleSince if not idle.
-	if ts > 0 && r.usedAt.Load() > ts {
+	if ts > 0 && (r.pinned.Load() > 0 || r.usedAt.Load() > ts) {
 		return errNotIdle
 	}
 
@@ -308,7 +326,7 @@ func (r *LazyBinaryReader) unloadIfIdleSince(ts int64) error {
 
 // isIdleSince returns true if the reader is idle since given time (as unix nano).
 func (r *LazyBinaryReader) isIdleSince(ts int64) bool {
-	if r.usedAt.Load() > ts {
+	if r.pinned.Load() > 0 || r.usedAt.Load() > ts {
 		return false
 	}
 
