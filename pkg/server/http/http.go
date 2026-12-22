@@ -91,28 +91,28 @@ func (s *Server) Shutdown(err error) {
 }
 
 // Shutdown gracefully shuts down srv by waiting up to gracePeriod for connections to return to idle.
-// A zero gracePeriod closes srv immediately. err is the reason for the shutdown.
+// Connections still active after gracePeriod are closed. A gracePeriod <= 0 closes srv immediately.
+// err is the reason for the shutdown.
 func Shutdown(logger log.Logger, srv *http.Server, gracePeriod time.Duration, err error) {
-	level.Info(logger).Log("msg", "internal server is shutting down", "err", err)
-	if err == http.ErrServerClosed {
-		level.Warn(logger).Log("msg", "internal server closed unexpectedly")
-		return
+	level.Info(logger).Log("msg", "HTTP server is shutting down", "err", err)
+
+	if gracePeriod > 0 {
+		ctx, cancel := context.WithTimeout(context.Background(), gracePeriod)
+		defer cancel()
+
+		err := srv.Shutdown(ctx)
+		if err == nil {
+			level.Info(logger).Log("msg", "HTTP server is shutdown gracefully")
+			return
+		}
+		level.Warn(logger).Log("msg", "HTTP server shut down failed, closing it", "err", err)
 	}
 
-	if gracePeriod == 0 {
-		srv.Close()
-		level.Info(logger).Log("msg", "internal server is shutdown", "err", err)
+	if err := srv.Close(); err != nil {
+		level.Error(logger).Log("msg", "HTTP server close failed", "err", err)
 		return
 	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), gracePeriod)
-	defer cancel()
-
-	if err := srv.Shutdown(ctx); err != nil {
-		level.Error(logger).Log("msg", "internal server shut down failed", "err", err)
-		return
-	}
-	level.Info(logger).Log("msg", "internal server is shutdown gracefully", "err", err)
+	level.Info(logger).Log("msg", "HTTP server is shutdown")
 }
 
 // Handle registers the handler for the given pattern.

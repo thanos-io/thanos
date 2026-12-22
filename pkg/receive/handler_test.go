@@ -2168,20 +2168,47 @@ func TestHandlerShutdownWaitsForInFlightRequests(t *testing.T) {
 				start := time.Now()
 				h.Shutdown(gracePeriod, nil)
 				elapsed := time.Since(start)
+				srvErr, reqErr := <-serveErr, <-respErr
+				<-handlerDone
 				h.Close()
 
-				testutil.Equals(t, http.ErrServerClosed, <-serveErr)
+				testutil.Equals(t, http.ErrServerClosed, srvErr)
 				if tc.expErr {
 					testutil.Equals(t, gracePeriod, elapsed)
-					testutil.NotOk(t, <-respErr)
+					testutil.NotOk(t, reqErr)
 				} else {
-					testutil.Assert(t, elapsed < gracePeriod, "shutdown took %v", elapsed)
-					testutil.Ok(t, <-respErr)
+					testutil.Assert(t, elapsed >= tc.requestTime && elapsed < gracePeriod, "shutdown took %v", elapsed)
+					testutil.Ok(t, reqErr)
 				}
-				<-handlerDone
 			})
 		})
 	}
+}
+
+// synctest.Test controls fake time so t.Parallel() is not used.
+func TestHandlerRemoteWriteAfterShutdown(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := NewHandler(nil, &Options{
+			ReplicationFactor: 1,
+			ForwardTimeout:    5 * time.Second,
+		})
+		endpoint := Endpoint{Address: "http://localhost:9090"}
+		hashring, err := newSimpleHashring([]Endpoint{endpoint})
+		testutil.Ok(t, err)
+		h.peers = &fakePeersGroup{clients: map[Endpoint]*peerWorker{
+			endpoint: newPeerWorker(nopPeerClient{}, prometheus.NewHistogram(prometheus.HistogramOpts{}), 1, 0),
+		}}
+		h.Hashring(hashring)
+
+		wreq := &storepb.WriteRequest{Tenant: "test", Timeseries: makeSeriesWithValues(1)}
+		_, err = h.RemoteWrite(t.Context(), wreq)
+		testutil.Ok(t, err)
+
+		h.Shutdown(0, nil)
+		_, err = h.RemoteWrite(t.Context(), wreq)
+		h.Close()
+		testutil.Ok(t, err)
+	})
 }
 
 type hashringSeenTenants struct {

@@ -492,7 +492,6 @@ func (h *Handler) Close() {
 // Peers stay open, so writes over gRPC still work. Call Close to close them.
 func (h *Handler) Shutdown(gracePeriod time.Duration, err error) {
 	httpserver.Shutdown(h.logger, h.httpSrv, gracePeriod, err)
-	runutil.CloseWithLogOnErr(h.logger, h.httpSrv, "receive HTTP server")
 }
 
 // Run serves the HTTP endpoints.
