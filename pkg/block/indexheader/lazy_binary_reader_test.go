@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -15,8 +16,10 @@ import (
 	"github.com/go-kit/log"
 	"github.com/oklog/ulid/v2"
 
+	"github.com/prometheus/client_golang/prometheus"
 	promtestutil "github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/prometheus/prometheus/model/labels"
+	"github.com/thanos-io/objstore"
 	"github.com/thanos-io/objstore/providers/filesystem"
 
 	"github.com/efficientgo/core/testutil"
@@ -325,4 +328,93 @@ func TestLazyBinaryReader_LoadUnloadRaceCondition(t *testing.T) {
 			wg.Wait()
 		})
 	}
+}
+
+// barrierBucket blocks Attributes calls until the expected number of lazy loads are in flight.
+type barrierBucket struct {
+	objstore.BucketReader
+	m        *LazyBinaryReaderMetrics
+	expected int64
+}
+
+func (b *barrierBucket) Attributes(ctx context.Context, name string) (objstore.ObjectAttributes, error) {
+	for b.m.loadInFlight.Load() < b.expected {
+		select {
+		case <-ctx.Done():
+			return objstore.ObjectAttributes{}, ctx.Err()
+		case <-time.After(time.Millisecond):
+		}
+	}
+	return b.BucketReader.Attributes(ctx, name)
+}
+
+func TestLazyBinaryReader_LoadInFlightMetrics(t *testing.T) {
+	const numReaders = 8
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	tmpDir := t.TempDir()
+
+	bkt, err := filesystem.NewBucket(filepath.Join(tmpDir, "bkt"))
+	testutil.Ok(t, err)
+	defer func() { testutil.Ok(t, bkt.Close()) }()
+
+	blockID, err := e2eutil.CreateBlock(ctx, tmpDir, []labels.Labels{
+		labels.FromStrings("a", "1"),
+		labels.FromStrings("a", "2"),
+	}, 100, 0, 1000, labels.FromStrings("ext1", "1"), 124, metadata.NoneFunc, nil)
+	testutil.Ok(t, err)
+	testutil.Ok(t, block.Upload(ctx, log.NewNopLogger(), bkt, filepath.Join(tmpDir, blockID.String()), metadata.NoneFunc))
+
+	reg := prometheus.NewRegistry()
+	m := NewLazyBinaryReaderMetrics(reg)
+	bm := NewBinaryReaderMetrics(nil)
+	gate := &barrierBucket{BucketReader: bkt, m: m, expected: numReaders}
+
+	// Each reader has its own dir, so each lazy load downloads the index-header through the gate.
+	readers := make([]*LazyBinaryReader, 0, numReaders)
+	for i := range numReaders {
+		r, err := NewLazyBinaryReader(ctx, log.NewNopLogger(), gate, filepath.Join(tmpDir, fmt.Sprintf("reader-%d", i)), blockID, 3, m, bm, nil, true)
+		testutil.Ok(t, err)
+		readers = append(readers, r)
+	}
+	t.Cleanup(func() {
+		for _, r := range readers {
+			testutil.Ok(t, r.Close())
+		}
+	})
+
+	wg := sync.WaitGroup{}
+	for _, r := range readers {
+		wg.Go(func() {
+			_, err := r.LabelNames()
+			testutil.Ok(t, err)
+		})
+	}
+	wg.Wait()
+
+	// Already loaded readers must not be counted again.
+	_, err = readers[0].LabelNames()
+	testutil.Ok(t, err)
+
+	testutil.Equals(t, float64(numReaders), promtestutil.ToFloat64(m.loadCount))
+	testutil.Ok(t, promtestutil.GatherAndCompare(reg, strings.NewReader(`
+		# HELP indexheader_lazy_load_in_flight Number of in-flight index-header lazy load operations.
+		# TYPE indexheader_lazy_load_in_flight gauge
+		indexheader_lazy_load_in_flight 0
+		# HELP indexheader_lazy_load_concurrency Number of in-flight index-header lazy load operations, including the current one, observed when a lazy load starts.
+		# TYPE indexheader_lazy_load_concurrency histogram
+		indexheader_lazy_load_concurrency_bucket{le="1"} 1
+		indexheader_lazy_load_concurrency_bucket{le="2"} 2
+		indexheader_lazy_load_concurrency_bucket{le="4"} 4
+		indexheader_lazy_load_concurrency_bucket{le="8"} 8
+		indexheader_lazy_load_concurrency_bucket{le="16"} 8
+		indexheader_lazy_load_concurrency_bucket{le="32"} 8
+		indexheader_lazy_load_concurrency_bucket{le="64"} 8
+		indexheader_lazy_load_concurrency_bucket{le="128"} 8
+		indexheader_lazy_load_concurrency_bucket{le="+Inf"} 8
+		indexheader_lazy_load_concurrency_sum 36
+		indexheader_lazy_load_concurrency_count 8
+	`), "indexheader_lazy_load_in_flight", "indexheader_lazy_load_concurrency"))
 }
