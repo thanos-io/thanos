@@ -1991,6 +1991,9 @@ type peerGroup struct {
 }
 
 func (p *peerGroup) Close() error {
+	p.m.Lock()
+	defer p.m.Unlock()
+
 	for _, c := range p.connections {
 		c.wp.Close()
 	}

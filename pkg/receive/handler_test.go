@@ -2198,6 +2198,7 @@ func TestHandlerRemoteWriteAfterShutdown(t *testing.T) {
 		h.peers = &fakePeersGroup{clients: map[Endpoint]*peerWorker{
 			endpoint: newPeerWorker(nopPeerClient{}, prometheus.NewHistogram(prometheus.HistogramOpts{}), 1, 0),
 		}}
+		t.Cleanup(h.Close)
 		h.Hashring(hashring)
 
 		wreq := &storepb.WriteRequest{Tenant: "test", Timeseries: makeSeriesWithValues(1)}
@@ -2205,8 +2206,8 @@ func TestHandlerRemoteWriteAfterShutdown(t *testing.T) {
 		testutil.Ok(t, err)
 
 		h.Shutdown(0, nil)
+		synctest.Wait()
 		_, err = h.RemoteWrite(t.Context(), wreq)
-		h.Close()
 		testutil.Ok(t, err)
 	})
 }

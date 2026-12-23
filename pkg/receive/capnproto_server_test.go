@@ -169,3 +169,34 @@ func TestCapNProtoServer_MultipleConcurrentClients(t *testing.T) {
 
 	require.NoError(t, listener.Close())
 }
+
+func TestCapNProtoServer_ShutdownClosesConnections(t *testing.T) {
+	t.Parallel()
+
+	var (
+		writer = NewCapNProtoWriter(
+			log.NewNopLogger(),
+			newFakeTenantAppendable(
+				&fakeAppendable{appender: newFakeAppender(nil, nil, nil)}),
+			&CapNProtoWriterOptions{},
+		)
+		listener = bufconn.Listen(1024)
+		handler  = NewCapNProtoHandler(prometheus.NewRegistry(), log.NewNopLogger(), writer, newNopLimiter(t))
+		srv      = NewCapNProtoServer(listener, handler, log.NewNopLogger())
+	)
+	go func() {
+		_ = srv.ListenAndServe()
+	}()
+	defer listener.Close()
+
+	client := writecapnp.NewRemoteWriteClient(listener, log.NewNopLogger())
+	defer client.Close()
+
+	_, err := client.RemoteWrite(context.Background(), &storepb.WriteRequest{Tenant: "default"})
+	require.NoError(t, err)
+
+	// The listener stays open, so only the closed connections stop the write.
+	srv.Shutdown()
+	_, err = client.RemoteWrite(context.Background(), &storepb.WriteRequest{Tenant: "default"})
+	require.Error(t, err)
+}

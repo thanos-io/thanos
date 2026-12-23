@@ -492,10 +492,10 @@ func runReceive(
 		g.Add(func() error {
 			return server.ListenAndServe()
 		}, func(err error) {
-			server.Shutdown()
 			if err := listener.Close(); err != nil {
 				level.Warn(logger).Log("msg", "Cap'n Proto server did not shut down gracefully", "err", err.Error())
 			}
+			server.Shutdown()
 		})
 	}
 
