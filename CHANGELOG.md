@@ -25,6 +25,7 @@ We use *breaking :warning:* to mark changes that are not backward compatible (re
 - [#9231](https://github.com/thanos-io/thanos/pull/9231) Query, Store: Add read support for native histogram chunks with start timestamp (ST) support (`HISTOGRAM_ST` and `FLOAT_HISTOGRAM_ST`). Upgrade all Queriers (and any other StoreAPI clients) before enabling histogram ST chunk encoding in Prometheus, including via `st-storage`, or uploading blocks with these chunks.
 
 ### Fixed
+- [#8684](https://github.com/thanos-io/thanos/pull/8684): Fix: EncodeAggrChunk created corrupt block if the last chunk is empty
 
 - [#9220](https://github.com/thanos-io/thanos/pull/9220): Rule: Keep `--restore-ignored-label` labels when they are explicitly required by `Select` matchers (such as static labels defined on an alerting rule) during stateless alert `for` state restoration.
 - [#9199](https://github.com/thanos-io/thanos/pull/9199): Rule: Respect `--query.only-prometheus-params` in stateless alert `for` state restoration queries (`NewPromClientsQueryable`).
