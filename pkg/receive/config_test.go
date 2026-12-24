@@ -109,6 +109,21 @@ func TestUnmarshalEndpointSlice(t *testing.T) {
 			json:      `[{"address": "node-1", "capnproto_address": "node-1:81"}]`,
 			endpoints: []Endpoint{{Address: "node-1", CapNProtoAddress: "node-1:81"}},
 		},
+		{
+			name:      "Endpoints as string slice with IPv6 address and port",
+			json:      `["[fd00::1]:10901"]`,
+			endpoints: []Endpoint{{Address: "[fd00::1]:10901", CapNProtoAddress: "[fd00::1]:19391"}},
+		},
+		{
+			name:      "Endpoints as string slice with bare IPv6 address",
+			json:      `["fd00::1"]`,
+			endpoints: []Endpoint{{Address: "fd00::1", CapNProtoAddress: "[fd00::1]:19391"}},
+		},
+		{
+			name:      "Endpoints as string slice with bracketed IPv6 address",
+			json:      `["[fd00::1]"]`,
+			endpoints: []Endpoint{{Address: "[fd00::1]", CapNProtoAddress: "[fd00::1]:19391"}},
+		},
 	}
 	for _, tcase := range cases {
 		t.Run(tcase.name, func(t *testing.T) {
