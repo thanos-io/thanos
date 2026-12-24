@@ -130,6 +130,13 @@ func (a *QueryAnalyzer) Analyze(query string) (QueryAnalysis, error) {
 			if len(n.Grouping) > 0 {
 				shardingLabels = n.Grouping
 			}
+			if !n.Without {
+				// An identity label_replace rename (dst = src value)
+				// inside this aggregation means grouping by dst is
+				// equivalent to grouping by src, and src exists on
+				// the raw series, so it can be used for sharding.
+				shardingLabels = translateRenamedLabels(shardingLabels, identityRenames(n.Expr))
+			}
 			analysis = analysis.scopeToLabels(shardingLabels, !n.Without)
 		}
 
@@ -151,6 +158,69 @@ func (a *QueryAnalyzer) Analyze(query string) (QueryAnalysis, error) {
 	}
 
 	return analysis, nil
+}
+
+// identityRenames returns dst -> src for label_replace calls in the
+// subtree rooted at expr that copy the source label value unchanged,
+// e.g. label_replace(v, "container_name", "$1", "container", "(.+)").
+// A destination renamed from different sources in different branches is
+// ambiguous and left out.
+func identityRenames(expr parser.Expr) map[string]string {
+	renames := make(map[string]string)
+	ambiguous := make(map[string]struct{})
+	parser.Inspect(expr, func(node parser.Node, _ []parser.Node) error {
+		call, ok := node.(*parser.Call)
+		if !ok || call.Func == nil || call.Func.Name != "label_replace" || len(call.Args) != 5 {
+			return nil
+		}
+		dst := stringFromArg(call.Args[1])
+		replacement := stringFromArg(call.Args[2])
+		src := stringFromArg(call.Args[3])
+		regex := stringFromArg(call.Args[4])
+		if replacement != "$1" && replacement != "${1}" {
+			return nil
+		}
+		switch regex {
+		case "(.+)", "(.*)", "(.+?)", "(.*?)", "^(.+)$", "^(.*)$", "^(.+?)$", "^(.*?)$":
+		default:
+			return nil
+		}
+		if existing, ok := renames[dst]; ok && existing != src {
+			ambiguous[dst] = struct{}{}
+			delete(renames, dst)
+			return nil
+		}
+		if _, ok := ambiguous[dst]; !ok {
+			renames[dst] = src
+		}
+		return nil
+	})
+	return renames
+}
+
+// translateRenamedLabels maps grouping labels through identity renames,
+// following chains (c renamed from b, b renamed from a, groups by a).
+func translateRenamedLabels(labels []string, renames map[string]string) []string {
+	if len(renames) == 0 {
+		return labels
+	}
+	translated := make([]string, len(labels))
+	for i, label := range labels {
+		seen := make(map[string]struct{})
+		for {
+			src, ok := renames[label]
+			if !ok || src == label {
+				break
+			}
+			if _, ok := seen[label]; ok {
+				break
+			}
+			seen[label] = struct{}{}
+			label = src
+		}
+		translated[i] = label
+	}
+	return translated
 }
 
 // Copied from https://github.com/prometheus/prometheus/blob/v2.40.1/promql/functions.go#L1416.
