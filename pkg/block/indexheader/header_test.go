@@ -431,7 +431,7 @@ func BenchmarkBinaryReader(t *testing.B) {
 	testutil.Ok(t, err)
 
 	for t.Loop() {
-		br, err := newFileBinaryReader(fn, 32, NewBinaryReaderMetrics(nil))
+		br, err := newFileBinaryReader(log.NewNopLogger(), fn, 32, NewBinaryReaderMetrics(nil), binaryReaderOptions{})
 		testutil.Ok(t, err)
 		testutil.Ok(t, br.Close())
 	}
