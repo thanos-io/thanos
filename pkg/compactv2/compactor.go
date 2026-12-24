@@ -172,7 +172,7 @@ func compactSeries(ctx context.Context, sReaders ...seriesReader) (symbols index
 		if err != nil {
 			return nil, nil, err
 		}
-		all = r.ir.SortedPostings(all)
+		all = r.ir.SortedPostings(ctx, all)
 		syms := r.ir.Symbols()
 		sets = append(sets, newLazyPopulateChunkSeriesSet(r, all))
 		if i == 0 {

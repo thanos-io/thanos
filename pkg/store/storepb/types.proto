@@ -28,6 +28,8 @@ message Chunk {
     HISTOGRAM = 1;
     FLOAT_HISTOGRAM = 2;
     XOR2 = 3;
+    HISTOGRAM_ST = 4;
+    FLOAT_HISTOGRAM_ST = 5;
   }
   Encoding type  = 1;
   bytes data     = 2;
