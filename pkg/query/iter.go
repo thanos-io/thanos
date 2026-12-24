@@ -233,7 +233,7 @@ func decodeChunk(c *storepb.Chunk) (chunkenc.Chunk, error) {
 	switch enc {
 	case chunkenc.EncXOR:
 		minLen = 2
-	case chunkenc.EncXOR2, chunkenc.EncHistogram, chunkenc.EncFloatHistogram:
+	case chunkenc.EncXOR2, chunkenc.EncHistogram, chunkenc.EncFloatHistogram, chunkenc.EncHistogramST, chunkenc.EncFloatHistogramST:
 		minLen = 3
 	}
 	if len(c.Data) < minLen {
@@ -252,6 +252,10 @@ func chunkEncoding(e storepb.Chunk_Encoding) chunkenc.Encoding {
 		return chunkenc.EncHistogram
 	case storepb.Chunk_FLOAT_HISTOGRAM:
 		return chunkenc.EncFloatHistogram
+	case storepb.Chunk_HISTOGRAM_ST:
+		return chunkenc.EncHistogramST
+	case storepb.Chunk_FLOAT_HISTOGRAM_ST:
+		return chunkenc.EncFloatHistogramST
 	}
 	return 255 // Invalid.
 }
