@@ -14,6 +14,17 @@ import (
 	"github.com/efficientgo/core/testutil"
 )
 
+func TestSeriesCacheKeyPartialResponse(t *testing.T) {
+	generator := newThanosCacheKeyGenerator()
+	request := &ThanosSeriesRequest{SplitInterval: time.Hour}
+	strictKey := generator.GenerateCacheKey("tenant", request)
+
+	request.PartialResponse = true
+	partialKey := generator.GenerateCacheKey("tenant", request)
+	testutil.Assert(t, strictKey != partialKey, "strict and partial responses must use separate cache entries")
+	testutil.Equals(t, partialKey, generator.GenerateCacheKey("tenant", request))
+}
+
 func TestGenerateCacheKey(t *testing.T) {
 	splitter := newThanosCacheKeyGenerator()
 
@@ -126,7 +137,7 @@ func TestGenerateCacheKey(t *testing.T) {
 				Start:         0,
 				SplitInterval: time.Hour,
 			},
-			expected: "fe:::[]:3600000:0",
+			expected: "metadata:false:fe:::[]:3600000:0",
 		},
 		{
 			name: "label names, single matcher",
@@ -135,7 +146,7 @@ func TestGenerateCacheKey(t *testing.T) {
 				Matchers:      [][]*labels.Matcher{{labels.MustNewMatcher(labels.MatchEqual, "foo", "bar")}},
 				SplitInterval: time.Hour,
 			},
-			expected: `fe:::[[foo="bar"]]:3600000:0`,
+			expected: `metadata:false:fe:::[[foo="bar"]]:3600000:0`,
 		},
 		{
 			name: "label names, multiple matchers",
@@ -147,7 +158,7 @@ func TestGenerateCacheKey(t *testing.T) {
 				},
 				SplitInterval: time.Hour,
 			},
-			expected: `fe:::[[foo="bar"] [baz="qux"]]:3600000:0`,
+			expected: `metadata:false:fe:::[[foo="bar"] [baz="qux"]]:3600000:0`,
 		},
 		{
 			name: "label values, no matcher",
@@ -156,7 +167,7 @@ func TestGenerateCacheKey(t *testing.T) {
 				Label:         "up",
 				SplitInterval: time.Hour,
 			},
-			expected: "fe::up:[]:3600000:0",
+			expected: "metadata:false:fe::up:[]:3600000:0",
 		},
 		{
 			name: "label values, single matcher",
@@ -166,7 +177,7 @@ func TestGenerateCacheKey(t *testing.T) {
 				Matchers:      [][]*labels.Matcher{{labels.MustNewMatcher(labels.MatchEqual, "foo", "bar")}},
 				SplitInterval: time.Hour,
 			},
-			expected: `fe::up:[[foo="bar"]]:3600000:0`,
+			expected: `metadata:false:fe::up:[[foo="bar"]]:3600000:0`,
 		},
 		{
 			name: "label values, multiple matchers",
@@ -179,7 +190,7 @@ func TestGenerateCacheKey(t *testing.T) {
 				},
 				SplitInterval: time.Hour,
 			},
-			expected: `fe::up:[[foo="bar"] [baz="qux"]]:3600000:0`,
+			expected: `metadata:false:fe::up:[[foo="bar"] [baz="qux"]]:3600000:0`,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
