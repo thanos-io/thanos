@@ -507,3 +507,35 @@ func TestRulesComparator(t *testing.T) {
 		})
 	}
 }
+
+func TestAlertsMarshalJSON(t *testing.T) {
+	t.Run("nil slice encodes as an empty array", func(t *testing.T) {
+		b, err := json.Marshal(&Alerts{})
+		testutil.Ok(t, err)
+		testutil.Equals(t, `{"alerts":[]}`, string(b))
+	})
+
+	t.Run("populated alerts use the alerts key", func(t *testing.T) {
+		now := time.Date(2026, 11, 27, 10, 34, 38, 0, time.UTC)
+		b, err := json.Marshal(&Alerts{Alerts: []*AlertInstance{
+			{
+				Labels:   labelpb.ZLabelSet{Labels: []labelpb.ZLabel{{Name: "alertname", Value: "Watchdog"}}},
+				State:    AlertState_FIRING,
+				ActiveAt: &now,
+				Value:    "1e+00",
+			},
+		}})
+		testutil.Ok(t, err)
+
+		var out map[string]json.RawMessage
+		testutil.Ok(t, json.Unmarshal(b, &out))
+		_, hasOldKey := out["Alerts"]
+		testutil.Assert(t, !hasOldKey, "response must not use the non-standard %q key", "Alerts")
+
+		var alerts []AlertInstance
+		testutil.Ok(t, json.Unmarshal(out["alerts"], &alerts))
+		testutil.Equals(t, 1, len(alerts))
+		testutil.Equals(t, "1e+00", alerts[0].Value)
+		testutil.Equals(t, AlertState_FIRING, alerts[0].State)
+	})
+}
