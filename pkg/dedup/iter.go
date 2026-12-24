@@ -4,6 +4,7 @@
 package dedup
 
 import (
+	"encoding/binary"
 	"math"
 
 	"github.com/prometheus/prometheus/model/histogram"
@@ -86,9 +87,8 @@ func (o *overlapSplitSet) Next() bool {
 
 chunksLoop:
 	for i := 1; i < len(chunks); i++ {
-		currMinTime := chunks[i].MinTime
 		for ri := range o.replicas {
-			if len(o.replicas[ri]) == 0 || o.replicas[ri][len(o.replicas[ri])-1].MaxTime < currMinTime {
+			if len(o.replicas[ri]) == 0 || canFollow(o.replicas[ri][len(o.replicas[ri])-1], chunks[i]) {
 				o.replicas[ri] = append(o.replicas[ri], chunks[i])
 				continue chunksLoop
 			}
@@ -96,6 +96,45 @@ chunksLoop:
 		o.replicas = append(o.replicas, []storepb.AggrChunk{chunks[i]}) // Not found, add to a new "fake" series.
 	}
 	return true
+}
+
+// canFollow reports whether next may continue the fake series that ends with prev.
+// One replica's consecutive chunks are about a sample interval apart, but another replica's chunk can start just
+// after prev ends. Chaining it would merge two replicas into one series, where a slightly lower counter value
+// reads as a reset. So next must start at least half a sample interval after prev ends. The interval is the
+// smaller of both chunks' average raw intervals, so a sparse chunk can't inflate it; downsampled chunks have none.
+// TODO: two consecutive sparse chunks of one replica can still be split apart.
+func canFollow(prev, next storepb.AggrChunk) bool {
+	if prev.MaxTime >= next.MinTime {
+		return false
+	}
+	var interval int64
+	var ok bool
+	if prev.Raw != nil {
+		interval, ok = avgSampleInterval(prev.Raw, prev.MinTime, prev.MaxTime)
+	}
+	if next.Raw != nil {
+		if ni, nok := avgSampleInterval(next.Raw, next.MinTime, next.MaxTime); nok && (!ok || ni < interval) {
+			interval, ok = ni, true
+		}
+	}
+	if !ok {
+		return true
+	}
+	return next.MinTime-prev.MaxTime >= interval/2
+}
+
+// avgSampleInterval returns the average time between samples in a chunk spanning [mint, maxt]. Every Prometheus
+// chunk encoding starts with its sample count as a big-endian uint16.
+func avgSampleInterval(c *storepb.Chunk, mint, maxt int64) (int64, bool) {
+	if len(c.Data) < 2 {
+		return 0, false
+	}
+	n := int64(binary.BigEndian.Uint16(c.Data))
+	if n < 2 {
+		return 0, false
+	}
+	return (maxt - mint) / (n - 1), true
 }
 
 func (o *overlapSplitSet) At() (labels.Labels, []storepb.AggrChunk) {
