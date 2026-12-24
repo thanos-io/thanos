@@ -141,6 +141,64 @@ func TestReaderPool_ShouldCloseIdleLazyReaders(t *testing.T) {
 	})
 }
 
+func TestReaderPool_ShouldNotCloseIdlePinnedLazyReaders(t *testing.T) {
+	const idleTimeout = time.Second
+
+	ctx := context.Background()
+	tmpDir := t.TempDir()
+
+	bkt, err := filesystem.NewBucket(filepath.Join(tmpDir, "bkt"))
+	testutil.Ok(t, err)
+	defer func() { testutil.Ok(t, bkt.Close()) }()
+
+	blockID, err := e2eutil.CreateBlock(ctx, tmpDir, []labels.Labels{
+		labels.FromStrings("a", "1"),
+		labels.FromStrings("a", "2"),
+	}, 100, 0, 1000, labels.FromStrings("ext1", "1"), 124, metadata.NoneFunc, nil)
+	testutil.Ok(t, err)
+	testutil.Ok(t, block.Upload(ctx, log.NewNopLogger(), bkt, filepath.Join(tmpDir, blockID.String()), metadata.NoneFunc))
+	meta, err := metadata.ReadFromDir(filepath.Join(tmpDir, blockID.String()))
+	testutil.Ok(t, err)
+
+	synctest.Test(t, func(t *testing.T) {
+		metrics := NewReaderPoolMetrics(nil)
+		pool := NewReaderPool(log.NewNopLogger(), true, idleTimeout, metrics, AlwaysEagerDownloadIndexHeader)
+		defer pool.Close()
+
+		r, err := pool.NewBinaryReader(ctx, log.NewNopLogger(), bkt, tmpDir, blockID, 3, meta)
+		testutil.Ok(t, err)
+		lr := r.(*LazyBinaryReader)
+
+		lr.Pin()
+		values, err := r.LabelValues("a")
+		testutil.Ok(t, err)
+		testutil.Equals(t, []string{"1", "2"}, values)
+
+		// Pinned: not unloaded however long it stays idle.
+		time.Sleep(3 * idleTimeout)
+		synctest.Wait()
+		testutil.Equals(t, float64(0), promtestutil.ToFloat64(metrics.lazyReader.unloadCount))
+		testutil.Equals(t, []string{"1", "2"}, values)
+
+		// Unpin counts as a use, so the reader is unloaded once idle for the timeout again.
+		lr.Unpin()
+		time.Sleep(idleTimeout / 2)
+		synctest.Wait()
+		testutil.Equals(t, float64(0), promtestutil.ToFloat64(metrics.lazyReader.unloadCount))
+		time.Sleep(2 * idleTimeout)
+		synctest.Wait()
+		testutil.Equals(t, float64(1), promtestutil.ToFloat64(metrics.lazyReader.unloadCount))
+
+		// Close unloads a pinned reader too.
+		_, err = r.LabelValues("a")
+		testutil.Ok(t, err)
+		lr.Pin()
+		testutil.Ok(t, r.Close())
+		testutil.Equals(t, float64(2), promtestutil.ToFloat64(metrics.lazyReader.unloadCount))
+		lr.Unpin()
+	})
+}
+
 func TestReaderPool_MultipleReaders(t *testing.T) {
 	ctx := context.Background()
 

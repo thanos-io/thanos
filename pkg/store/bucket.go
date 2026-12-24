@@ -2575,9 +2575,23 @@ func (b *bucketBlock) chunkRangeReader(ctx context.Context, seq int, off, length
 	return b.bkt.GetRange(ctx, b.chunkObjs[seq], off, length)
 }
 
+// pinnableReader is implemented by index-header readers that unload the index-header when
+// idle, such as indexheader.LazyBinaryReader.
+type pinnableReader interface {
+	Pin()
+	Unpin()
+}
+
 func (b *bucketBlock) indexReader(logger log.Logger) *bucketIndexReader {
 	b.pendingReaders.Add(1)
-	return newBucketIndexReader(b, logger)
+	// Keep a lazy index-header loaded while the index reader is open, as
+	// pendingReaders does for bucketBlock.Close.
+	r := newBucketIndexReader(b, logger)
+	if p, ok := b.indexHeaderReader.(pinnableReader); ok {
+		p.Pin()
+		r.pinned = p
+	}
+	return r
 }
 
 func (b *bucketBlock) chunkReader(logger log.Logger) *bucketChunkReader {
@@ -2612,8 +2626,10 @@ func (b *bucketBlock) Close() error {
 // object storage without having to fully download it.
 type bucketIndexReader struct {
 	block *bucketBlock
-	dec   *index.Decoder
-	stats *queryStats
+	// pinned is the index-header reader pinned by bucketBlock.indexReader, if any.
+	pinned pinnableReader
+	dec    *index.Decoder
+	stats  *queryStats
 
 	loadedSeriesMtx sync.Mutex
 	loadedSeries    map[storage.SeriesRef][]byte
@@ -3527,6 +3543,9 @@ func (r *bucketIndexReader) LoadSeriesForTime(ref storage.SeriesRef, lset *[]sym
 
 // Close released the underlying resources of the reader.
 func (r *bucketIndexReader) Close() error {
+	if r.pinned != nil {
+		r.pinned.Unpin()
+	}
 	r.block.pendingReaders.Done()
 
 	if r.postings != nil {
