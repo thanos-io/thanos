@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -90,9 +91,13 @@ func (e *Endpoint) UnmarshalJSON(data []byte) error {
 	if e.CapNProtoAddress != "" {
 		return nil
 	}
-	if parts := strings.SplitN(e.Address, ":", 2); len(parts) <= 2 {
-		e.CapNProtoAddress = parts[0] + ":" + DefaultCapNProtoPort
+	host, _, err := net.SplitHostPort(e.Address)
+	if err != nil {
+		// No port present; the whole address is the host. Strip the
+		// brackets of a bracketed IPv6 literal, JoinHostPort re-adds them.
+		host = strings.TrimSuffix(strings.TrimPrefix(e.Address, "["), "]")
 	}
+	e.CapNProtoAddress = net.JoinHostPort(host, DefaultCapNProtoPort)
 	return nil
 }
 
