@@ -117,7 +117,7 @@ question a maintainer will ask. Leave the rest at code reading.
   packages, with `-race` for concurrency. Run them inside the `HEAD_REF` worktree with
   `THANOS_TEST_OBJSTORE_SKIP=GCS,S3,AZURE,SWIFT,COS,ALIYUNOSS,BOS,OCI,OBS`, or tests that loop
   over object stores fail without cloud credentials. Tests that start Prometheus through
-  `e2eutil.NewPrometheus()` also need `make install-tool-deps`; otherwise leave them out with
+  `e2eutil` also need `make install-tool-deps` with `$GOBIN` on `PATH`; otherwise skip them with
   `-run`.
 - Stop every process you started.
 
