@@ -1763,10 +1763,10 @@
                "steppedLine": false,
                "targets": [
                   {
-                     "expr": "histogram_quantile(0.99, sum by (le) (rate(thanos_bucket_store_series_blocks_queried{job=~\"$job\"}[$__rate_interval])))",
+                     "expr": "histogram_quantile(0.99, sum by (job, le) (rate(thanos_bucket_store_series_blocks_queried{job=~\"$job\"}[$__rate_interval])))",
                      "format": "time_series",
                      "intervalFactor": 2,
-                     "legendFormat": "P99",
+                     "legendFormat": "P99 {{job}}",
                      "legendLink": null,
                      "step": 10
                   },
@@ -1779,10 +1779,10 @@
                      "step": 10
                   },
                   {
-                     "expr": "histogram_quantile(0.50, sum by (le) (rate(thanos_bucket_store_series_blocks_queried{job=~\"$job\"}[$__rate_interval])))",
+                     "expr": "histogram_quantile(0.50, sum by (job, le) (rate(thanos_bucket_store_series_blocks_queried{job=~\"$job\"}[$__rate_interval])))",
                      "format": "time_series",
                      "intervalFactor": 2,
-                     "legendFormat": "P50",
+                     "legendFormat": "P50 {{job}}",
                      "legendLink": null,
                      "step": 10
                   }
@@ -1856,7 +1856,7 @@
                "steppedLine": false,
                "targets": [
                   {
-                     "expr": "histogram_quantile(0.99, sum by (le) (rate(thanos_bucket_store_series_data_fetched{job=~\"$job\"}[$__rate_interval])))",
+                     "expr": "histogram_quantile(0.99, sum by (job, data_type, le) (rate(thanos_bucket_store_series_data_fetched{job=~\"$job\"}[$__rate_interval])))",
                      "format": "time_series",
                      "intervalFactor": 2,
                      "legendFormat": "P99: {{data_type}} / {{job}}",
@@ -1872,7 +1872,7 @@
                      "step": 10
                   },
                   {
-                     "expr": "histogram_quantile(0.50, sum by (le) (rate(thanos_bucket_store_series_data_fetched{job=~\"$job\"}[$__rate_interval])))",
+                     "expr": "histogram_quantile(0.50, sum by (job, data_type, le) (rate(thanos_bucket_store_series_data_fetched{job=~\"$job\"}[$__rate_interval])))",
                      "format": "time_series",
                      "intervalFactor": 2,
                      "legendFormat": "P50: {{data_type}} / {{job}}",
@@ -1949,7 +1949,7 @@
                "steppedLine": false,
                "targets": [
                   {
-                     "expr": "histogram_quantile(0.99, sum by (le) (rate(thanos_bucket_store_series_data_touched{job=~\"$job\"}[$__rate_interval])))",
+                     "expr": "histogram_quantile(0.99, sum by (job, data_type, le) (rate(thanos_bucket_store_series_data_touched{job=~\"$job\"}[$__rate_interval])))",
                      "format": "time_series",
                      "intervalFactor": 2,
                      "legendFormat": "P99: {{data_type}} / {{job}}",
@@ -1965,7 +1965,7 @@
                      "step": 10
                   },
                   {
-                     "expr": "histogram_quantile(0.50, sum by (le) (rate(thanos_bucket_store_series_data_touched{job=~\"$job\"}[$__rate_interval])))",
+                     "expr": "histogram_quantile(0.50, sum by (job, data_type, le) (rate(thanos_bucket_store_series_data_touched{job=~\"$job\"}[$__rate_interval])))",
                      "format": "time_series",
                      "intervalFactor": 2,
                      "legendFormat": "P50: {{data_type}} / {{job}}",
@@ -2041,10 +2041,10 @@
                "steppedLine": false,
                "targets": [
                   {
-                     "expr": "histogram_quantile(0.99, sum by (le) (rate(thanos_bucket_store_series_result_series{job=~\"$job\"}[$__rate_interval])))",
+                     "expr": "histogram_quantile(0.99, sum by (job, le) (rate(thanos_bucket_store_series_result_series{job=~\"$job\"}[$__rate_interval])))",
                      "format": "time_series",
                      "intervalFactor": 2,
-                     "legendFormat": "P99",
+                     "legendFormat": "P99 {{job}}",
                      "legendLink": null,
                      "step": 10
                   },
@@ -2057,10 +2057,10 @@
                      "step": 10
                   },
                   {
-                     "expr": "histogram_quantile(0.50, sum by (le) (rate(thanos_bucket_store_series_result_series{job=~\"$job\"}[$__rate_interval])))",
+                     "expr": "histogram_quantile(0.50, sum by (job, le) (rate(thanos_bucket_store_series_result_series{job=~\"$job\"}[$__rate_interval])))",
                      "format": "time_series",
                      "intervalFactor": 2,
-                     "legendFormat": "P50",
+                     "legendFormat": "P50 {{job}}",
                      "legendLink": null,
                      "step": 10
                   }
