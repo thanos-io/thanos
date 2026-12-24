@@ -467,6 +467,7 @@ config:
   get_multi_batch_size: 100
   max_set_multi_concurrency: 100
   set_multi_batch_size: 100
+  max_item_size: 0
   tls_enabled: false
   tls_config:
     ca_file: ""
@@ -514,6 +515,7 @@ Here is an example of what effect client-side caching could have:
 - `get_multi_batch_size`: specifies the maximum size per batch for mget.
 - `max_set_multi_concurrency`: specifies the maximum number of concurrent SetMulti() operations.
 - `set_multi_batch_size`: specifies the maximum size per batch for pipeline set.
+- `max_item_size`: maximum size of an item to be stored in redis. If set to `0`, the item size is unlimited.
 - `tls_enabled`: enables the use of TLS to connect to redis
 - `tls_config`: TLS connection configuration:
   - `ca_file`: path to Root CA certificate file to use
