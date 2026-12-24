@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"sort"
+	"sync"
 	"testing"
 	"time"
 
@@ -27,6 +28,7 @@ import (
 	"github.com/prometheus/prometheus/tsdb"
 	"github.com/thanos-io/objstore"
 	"github.com/thanos-io/objstore/objtesting"
+	"go.uber.org/atomic"
 
 	"github.com/efficientgo/core/testutil"
 
@@ -1213,6 +1215,192 @@ func TestIgnoreDeletionMarkFilter_Filter(t *testing.T) {
 		testutil.Ok(t, f.Filter(ctx, input, m.Synced, nil))
 		testutil.Equals(t, 1.0, promtest.ToFloat64(m.Synced.WithLabelValues(MarkedForDeletionMeta)))
 		testutil.Equals(t, expected, input)
+	})
+}
+
+type blockingTestLister struct {
+	inner     Lister
+	calls     atomic.Int32
+	enteredCh chan struct{}
+	releaseCh chan struct{}
+	blockOnce sync.Once
+}
+
+func (l *blockingTestLister) GetActiveAndPartialBlockIDs(ctx context.Context, activeBlocks chan<- ActiveBlockFetchData) (map[ulid.ULID]bool, error) {
+	callNum := l.calls.Add(1)
+	partial, err := l.inner.GetActiveAndPartialBlockIDs(ctx, activeBlocks)
+	if callNum == 1 {
+		l.blockOnce.Do(func() { close(l.enteredCh) })
+		select {
+		case <-l.releaseCh:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	return partial, err
+}
+
+func TestMetaFetcher_FetchCoalescesAndFetchFreshDoesNot(t *testing.T) {
+	t.Parallel()
+
+	uploadMeta := func(t *testing.T, ctx context.Context, bkt objstore.Bucket, id ulid.ULID) {
+		t.Helper()
+		var buf bytes.Buffer
+		testutil.Ok(t, json.NewEncoder(&buf).Encode(&metadata.Meta{
+			BlockMeta: tsdb.BlockMeta{
+				ULID:    id,
+				Version: metadata.TSDBVersion1,
+			},
+		}))
+		testutil.Ok(t, bkt.Upload(ctx, path.Join(id.String(), MetaFilename), &buf))
+	}
+
+	t.Run("concurrent Fetch coalesces onto single in-flight fetch", func(t *testing.T) {
+		t.Parallel()
+
+		ctx := t.Context()
+		bkt := objstore.NewInMemBucket()
+		insBkt := objstore.WithNoopInstr(bkt)
+		b1 := ULID(1)
+		uploadMeta(t, ctx, bkt, b1)
+
+		lister := &blockingTestLister{
+			inner:     NewConcurrentLister(log.NewNopLogger(), insBkt),
+			enteredCh: make(chan struct{}),
+			releaseCh: make(chan struct{}),
+		}
+		bf, err := NewBaseFetcher(log.NewNopLogger(), 4, insBkt, lister, t.TempDir(), nil)
+		testutil.Ok(t, err)
+
+		mf1 := bf.NewMetaFetcher(nil, nil)
+		mf2 := bf.NewMetaFetcher(nil, nil)
+
+		done1 := make(chan map[ulid.ULID]*metadata.Meta, 1)
+		go func() {
+			metas, _, err := mf1.Fetch(ctx)
+			testutil.Ok(t, err)
+			done1 <- metas
+		}()
+
+		<-lister.enteredCh
+
+		done2 := make(chan map[ulid.ULID]*metadata.Meta, 1)
+		go func() {
+			metas, _, err := mf2.Fetch(ctx)
+			testutil.Ok(t, err)
+			done2 <- metas
+		}()
+
+		time.Sleep(50 * time.Millisecond)
+		close(lister.releaseCh)
+
+		m1 := <-done1
+		m2 := <-done2
+		testutil.Equals(t, 1, len(m1))
+		testutil.Equals(t, 1, len(m2))
+		testutil.Equals(t, int32(1), lister.calls.Load())
+	})
+
+	t.Run("FetchFresh waits for in-flight Fetch and runs a new fetch", func(t *testing.T) {
+		t.Parallel()
+
+		ctx := t.Context()
+		bkt := objstore.NewInMemBucket()
+		insBkt := objstore.WithNoopInstr(bkt)
+		b1 := ULID(1)
+		b2 := ULID(2)
+		uploadMeta(t, ctx, bkt, b1)
+
+		lister := &blockingTestLister{
+			inner:     NewConcurrentLister(log.NewNopLogger(), insBkt),
+			enteredCh: make(chan struct{}),
+			releaseCh: make(chan struct{}),
+		}
+		bf, err := NewBaseFetcher(log.NewNopLogger(), 4, insBkt, lister, t.TempDir(), nil)
+		testutil.Ok(t, err)
+
+		mfUI := bf.NewMetaFetcher(nil, nil)
+		mfCompact := bf.NewMetaFetcher(nil, nil)
+
+		uiDone := make(chan map[ulid.ULID]*metadata.Meta, 1)
+		go func() {
+			metas, _, err := mfUI.Fetch(ctx)
+			testutil.Ok(t, err)
+			uiDone <- metas
+		}()
+
+		<-lister.enteredCh
+
+		// Upload a new block after the first fetch already listed the bucket.
+		uploadMeta(t, ctx, bkt, b2)
+
+		freshDone := make(chan map[ulid.ULID]*metadata.Meta, 1)
+		go func() {
+			metas, _, err := mfCompact.FetchFresh(ctx)
+			testutil.Ok(t, err)
+			freshDone <- metas
+		}()
+
+		time.Sleep(50 * time.Millisecond)
+		close(lister.releaseCh)
+
+		uiMetas := <-uiDone
+		freshMetas := <-freshDone
+
+		_, uiHasB2 := uiMetas[b2]
+		_, freshHasB2 := freshMetas[b2]
+		testutil.Assert(t, !uiHasB2, "first fetch should not see block uploaded after listing")
+		testutil.Assert(t, freshHasB2, "FetchFresh must observe block uploaded before it was called")
+		testutil.Equals(t, int32(2), lister.calls.Load())
+	})
+
+	t.Run("FetchFresh respects context cancellation while waiting", func(t *testing.T) {
+		t.Parallel()
+
+		ctx := t.Context()
+		bkt := objstore.NewInMemBucket()
+		insBkt := objstore.WithNoopInstr(bkt)
+		uploadMeta(t, ctx, bkt, ULID(1))
+
+		lister := &blockingTestLister{
+			inner:     NewConcurrentLister(log.NewNopLogger(), insBkt),
+			enteredCh: make(chan struct{}),
+			releaseCh: make(chan struct{}),
+		}
+		bf, err := NewBaseFetcher(log.NewNopLogger(), 4, insBkt, lister, t.TempDir(), nil)
+		testutil.Ok(t, err)
+
+		mf1 := bf.NewMetaFetcher(nil, nil)
+		mf2 := bf.NewMetaFetcher(nil, nil)
+
+		done1 := make(chan error, 1)
+		go func() {
+			_, _, err := mf1.Fetch(ctx)
+			done1 <- err
+		}()
+
+		<-lister.enteredCh
+
+		waitCtx, cancel := context.WithCancel(ctx)
+		done2 := make(chan error, 1)
+		go func() {
+			_, _, err := mf2.FetchFresh(waitCtx)
+			done2 <- err
+		}()
+
+		time.Sleep(30 * time.Millisecond)
+		cancel()
+
+		select {
+		case err := <-done2:
+			testutil.Assert(t, errors.Is(err, context.Canceled), "expected context.Canceled, got %v", err)
+		case <-time.After(time.Second):
+			t.Fatal("FetchFresh did not return after context cancellation")
+		}
+
+		close(lister.releaseCh)
+		testutil.Ok(t, <-done1)
+		testutil.Equals(t, int32(1), lister.calls.Load())
 	})
 }
 
