@@ -36,11 +36,14 @@ type LazyBinaryReaderMetrics struct {
 	unloadCount       prometheus.Counter
 	unloadFailedCount prometheus.Counter
 	loadDuration      prometheus.Histogram
+	loadConcurrency   prometheus.Histogram
+	loadInFlight      *atomic.Int64
 }
 
 // NewLazyBinaryReaderMetrics makes new LazyBinaryReaderMetrics.
 func NewLazyBinaryReaderMetrics(reg prometheus.Registerer) *LazyBinaryReaderMetrics {
-	return &LazyBinaryReaderMetrics{
+	m := &LazyBinaryReaderMetrics{
+		loadInFlight: atomic.NewInt64(0),
 		loadCount: promauto.With(reg).NewCounter(prometheus.CounterOpts{
 			Name: "indexheader_lazy_load_total",
 			Help: "Total number of index-header lazy load operations.",
@@ -62,7 +65,17 @@ func NewLazyBinaryReaderMetrics(reg prometheus.Registerer) *LazyBinaryReaderMetr
 			Help:    "Duration of the index-header lazy loading in seconds.",
 			Buckets: []float64{0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1, 2, 5, 15, 30, 60, 90, 120, 300},
 		}),
+		loadConcurrency: promauto.With(reg).NewHistogram(prometheus.HistogramOpts{
+			Name:    "indexheader_lazy_load_concurrency",
+			Help:    "Number of in-flight index-header lazy load operations, including the current one, observed when a lazy load starts.",
+			Buckets: []float64{1, 2, 4, 8, 16, 32, 64, 128},
+		}),
 	}
+	promauto.With(reg).NewGaugeFunc(prometheus.GaugeOpts{
+		Name: "indexheader_lazy_load_in_flight",
+		Help: "Number of in-flight index-header lazy load operations.",
+	}, func() float64 { return float64(m.loadInFlight.Load()) })
+	return m
 }
 
 // LazyBinaryReader wraps BinaryReader and loads (mmap) the index-header only upon
@@ -264,9 +277,11 @@ func (r *LazyBinaryReader) load() (returnErr error) {
 
 	level.Debug(r.logger).Log("msg", "lazy loading index-header", "block", r.id)
 	r.metrics.loadCount.Inc()
+	r.metrics.loadConcurrency.Observe(float64(r.metrics.loadInFlight.Inc()))
 	startTime := time.Now()
 
 	reader, err := NewBinaryReader(r.ctx, r.logger, r.bkt, r.dir, r.id, r.postingOffsetsInMemSampling, r.binaryReaderMetrics)
+	r.metrics.loadInFlight.Dec()
 	if err != nil {
 		r.metrics.loadFailedCount.Inc()
 		r.readerErr = err
