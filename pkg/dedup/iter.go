@@ -198,7 +198,31 @@ func (s *dedupSeries) Labels() labels.Labels {
 	return s.lset
 }
 
+// AggregatedCounterSeries is implemented by series that read downsampled
+// counter aggregates. Each replica's counter aggregate is cumulative from its
+// own start, so a lower value after a replica switch is an offset between the
+// replicas, not a counter reset.
+type AggregatedCounterSeries interface {
+	AggregatedCounter() bool
+}
+
+func isAggregatedCounter(s storage.Series) bool {
+	a, ok := s.(AggregatedCounterSeries)
+	return ok && a.AggregatedCounter()
+}
+
 func (s *dedupSeries) Iterator(_ chunkenc.Iterator) chunkenc.Iterator {
+	// On downsampled counter aggregates a replica switch keeps the chunk's
+	// counter reset hints: clearing them would make PromQL detect resets by
+	// value and count the offset between replicas as a reset.
+	keepResetHints := false
+	for _, r := range s.replicas {
+		if isAggregatedCounter(r) {
+			keepResetHints = true
+			break
+		}
+	}
+
 	var it adjustableSeriesIterator
 	if s.isCounter {
 		it = &counterErrAdjustSeriesIterator{Iterator: s.replicas[0].Iterator(nil)}
@@ -213,7 +237,9 @@ func (s *dedupSeries) Iterator(_ chunkenc.Iterator) chunkenc.Iterator {
 		} else {
 			replicaIter = noopAdjustableSeriesIterator{Iterator: o.Iterator(nil)}
 		}
-		it = newDedupSeriesIterator(it, replicaIter)
+		dit := newDedupSeriesIterator(it, replicaIter)
+		dit.keepResetHints = keepResetHints
+		it = dit
 	}
 
 	return it
@@ -285,6 +311,12 @@ type dedupSeriesIterator struct {
 	// responsive to gaps: https://github.com/thanos-io/thanos/issues/981, let's do it in next PR.
 	lastT    int64
 	lastIter chunkenc.Iterator
+	// switched is true when the current sample comes from a different replica
+	// than the previous one.
+	switched bool
+	// keepResetHints disables the hint reset on a replica switch; see
+	// AggregatedCounterSeries.
+	keepResetHints bool
 
 	penA, penB int64
 	useA       bool
@@ -305,7 +337,9 @@ func newDedupSeriesIterator(a, b adjustableSeriesIterator) *dedupSeriesIterator 
 func (it *dedupSeriesIterator) Next() chunkenc.ValueType {
 	lastFloatVal, isFloatVal := it.lastFloatVal()
 	lastUseA := it.useA
+	prevIter, hadSample := it.lastIter, it.lastT != math.MinInt64
 	defer func() {
+		it.switched = hadSample && it.lastIter != prevIter && !it.keepResetHints
 		if it.useA != lastUseA && isFloatVal {
 			// We switched replicas.
 			// Ensure values are correct bases on value before At.
@@ -421,12 +455,26 @@ func (it *dedupSeriesIterator) At() (int64, float64) {
 	return it.lastIter.At()
 }
 
+// AtHistogram returns the current histogram. A histogram taken from a different
+// replica than the previous sample keeps the counter reset hint of its own chunk,
+// which says nothing about the previous sample. Like Prometheus' chain merge, the
+// hint is then set to unknown so PromQL detects counter resets by value.
 func (it *dedupSeriesIterator) AtHistogram(h *histogram.Histogram) (int64, *histogram.Histogram) {
-	return it.lastIter.AtHistogram(h)
+	t, h := it.lastIter.AtHistogram(h)
+	if it.switched && h != nil && h.CounterResetHint != histogram.GaugeType {
+		h.CounterResetHint = histogram.UnknownCounterReset
+	}
+	return t, h
 }
 
+// AtFloatHistogram returns the current float histogram; see AtHistogram for the
+// counter reset hint on a replica switch.
 func (it *dedupSeriesIterator) AtFloatHistogram(fh *histogram.FloatHistogram) (int64, *histogram.FloatHistogram) {
-	return it.lastIter.AtFloatHistogram(fh)
+	t, fh := it.lastIter.AtFloatHistogram(fh)
+	if it.switched && fh != nil && fh.CounterResetHint != histogram.GaugeType {
+		fh.CounterResetHint = histogram.UnknownCounterReset
+	}
+	return t, fh
 }
 
 func (it *dedupSeriesIterator) AtT() int64 {

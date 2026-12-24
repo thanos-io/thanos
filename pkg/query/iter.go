@@ -109,6 +109,20 @@ func (s *chunkSeries) Labels() labels.Labels {
 	return s.lset
 }
 
+// AggregatedCounter reports whether the series reads downsampled counter
+// aggregates rather than raw chunks; see dedup.AggregatedCounterSeries.
+func (s *chunkSeries) AggregatedCounter() bool {
+	if len(s.aggrs) != 1 || s.aggrs[0] != storepb.Aggr_COUNTER {
+		return false
+	}
+	for _, c := range s.chunks {
+		if c.Counter != nil {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *chunkSeries) Iterator(_ chunkenc.Iterator) chunkenc.Iterator {
 	var sit chunkenc.Iterator
 

@@ -26,6 +26,7 @@ We use *breaking :warning:* to mark changes that are not backward compatible (re
 
 ### Fixed
 
+- [#9125](https://github.com/thanos-io/thanos/pull/9125) Query: Reset the native histogram counter reset hint when deduplication switches replicas, so counter resets are not lost. Downsampled counter aggregates keep their hints, so the offset between replicas is not counted as a reset.
 - [#9220](https://github.com/thanos-io/thanos/pull/9220): Rule: Keep `--restore-ignored-label` labels when they are explicitly required by `Select` matchers (such as static labels defined on an alerting rule) during stateless alert `for` state restoration.
 - [#9199](https://github.com/thanos-io/thanos/pull/9199): Rule: Respect `--query.only-prometheus-params` in stateless alert `for` state restoration queries (`NewPromClientsQueryable`).
 - [#9172](https://github.com/thanos-io/thanos/pull/9172): Query: Fix `Seek(t <= 0)` before the first `Next()` on `chunkSeriesIterator`, `lazyChunkSeriesIterator`, and `histogramResetDetector` returning `ValNone` prematurely when the underlying iterator initializes `t=0`.
