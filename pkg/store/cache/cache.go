@@ -138,27 +138,37 @@ func (c CacheKey) String() string {
 		// Use cryptographically hash functions to avoid hash collisions
 		// which would end up in wrong query results.
 		lbl := c.Key.(CacheKeyPostings)
-		lblHash := blake2b.Sum256([]byte(lbl.Name + ":" + lbl.Value))
-		key := "P:" + c.Block + ":" + base64.RawURLEncoding.EncodeToString(lblHash[0:])
-		if len(c.Compression) > 0 {
-			key += ":" + c.Compression
-		}
-		return key
+		var buf [128]byte
+		lblHash := blake2b.Sum256(append(append(append(buf[:0], lbl.Name...), ':'), lbl.Value...))
+		return hashedKey("P:", c.Block, &lblHash, c.Compression)
 	case CacheKeyExpandedPostings:
 		// Use cryptographically hash functions to avoid hash collisions
 		// which would end up in wrong query results.
-		matchers := c.Key.(CacheKeyExpandedPostings)
-		matchersHash := blake2b.Sum256([]byte(matchers))
-		key := "EP:" + c.Block + ":" + base64.RawURLEncoding.EncodeToString(matchersHash[0:])
-		if len(c.Compression) > 0 {
-			key += ":" + c.Compression
-		}
-		return key
+		var buf [128]byte
+		matchersHash := blake2b.Sum256(append(buf[:0], c.Key.(CacheKeyExpandedPostings)...))
+		return hashedKey("EP:", c.Block, &matchersHash, c.Compression)
 	case CacheKeySeries:
-		return "S:" + c.Block + ":" + strconv.FormatUint(uint64(c.Key.(CacheKeySeries)), 10)
+		id := uint64(c.Key.(CacheKeySeries))
+		if id < 100 {
+			// FormatUint returns a static string for small values.
+			return "S:" + c.Block + ":" + strconv.FormatUint(id, 10)
+		}
+		var buf [20]byte
+		return "S:" + c.Block + ":" + string(strconv.AppendUint(buf[:0], id, 10))
 	default:
 		return ""
 	}
+}
+
+// hashedKey returns prefix + block + ":" + base64(hash), with ":" + compression
+// when compression is set.
+func hashedKey(prefix, block string, hash *[blake2b.Size256]byte, compression string) string {
+	var enc [43]byte // base64.RawURLEncoding.EncodedLen(blake2b.Size256)
+	base64.RawURLEncoding.Encode(enc[:], hash[:])
+	if len(compression) > 0 {
+		return prefix + block + ":" + string(enc[:]) + ":" + compression
+	}
+	return prefix + block + ":" + string(enc[:])
 }
 
 // LabelMatchersToString converts the given label matchers to string format.
