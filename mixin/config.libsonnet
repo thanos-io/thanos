@@ -61,7 +61,12 @@
     prefix: 'Thanos / ',
     tags: ['thanos-mixin'],
     timezone: 'UTC',
-    selector: ['%s="$%s"' % [level, level] for level in std.objectFields(thanos.targetGroups)],
+    // Make the targetGroups variables multi-select with an "All" option, matched with =~.
+    targetGroupsMultiSelect: false,
+    selector: [
+      '%s%s"$%s"' % [level, if thanos.dashboard.targetGroupsMultiSelect then '=~' else '=', level]
+      for level in std.objectFields(thanos.targetGroups)
+    ],
     dimensions: ['%s' % level for level in std.objectFields(thanos.targetGroups)],
 
     overview+:: {
