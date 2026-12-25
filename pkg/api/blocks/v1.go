@@ -138,13 +138,15 @@ func (bapi *BlocksAPI) blocks(r *http.Request) (any, []error, *api.ApiError, fun
 		bapi.loadedLock.Lock()
 		defer bapi.loadedLock.Unlock()
 
-		return bapi.loadedBlocksInfo, nil, nil, func() {}
+		info := *bapi.loadedBlocksInfo
+		return &info, nil, nil, func() {}
 	}
 
 	bapi.globalLock.Lock()
 	defer bapi.globalLock.Unlock()
 
-	return bapi.globalBlocksInfo, nil, nil, func() {}
+	info := *bapi.globalBlocksInfo
+	return &info, nil, nil, func() {}
 }
 
 func (b *BlocksInfo) set(blocks []metadata.Meta, err error) {
