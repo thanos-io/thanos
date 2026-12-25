@@ -57,11 +57,11 @@ We use *breaking :warning:* to mark changes that are not backward compatible (re
 - [#8907](https://github.com/thanos-io/thanos/pull/8907): UI: Migrate the React app (`pkg/ui/react-app`) from npm to pnpm; contributors now need pnpm 11+ instead of npm to build the Web UI.
 - [#8943](https://github.com/thanos-io/thanos/pull/8943): receive: always intern. *breaking :warning:* `--writer.intern` was removed on Thanos Receive and Receive will fail to start if that command line parameter is provided
 
-## [v0.42.4](https://github.com/thanos-io/thanos/tree/release-0.42) - 2026 07 30
+## [v0.42.4](https://github.com/thanos-io/thanos/releases/tag/v0.42.4) - 2026 07 30
 
 Had to do another version release due to broken base image SHAs. No changes.
 
-## [v0.42.3](https://github.com/thanos-io/thanos/tree/release-0.42) - 2026 07 29
+## [v0.42.3](https://github.com/thanos-io/thanos/releases/tag/v0.42.3) - 2026 07 29
 
 Fixes a small bug - like before now Receive on shutdown creates a new block and uploads it.
 
@@ -69,11 +69,11 @@ Fixes a small bug - like before now Receive on shutdown creates a new block and 
 
 - [#8948](https://github.com/thanos-io/thanos/pull/8948): receive: Preserve upload on shutdown behaviour
 
-## [v0.42.2](https://github.com/thanos-io/thanos/tree/release-0.42) - 2026 07 16
+## [v0.42.2](https://github.com/thanos-io/thanos/releases/tag/v0.42.2) - 2026 07 16
 
 Had to do another version release due to broken base image SHAs. No changes.
 
-## [v0.42.1](https://github.com/thanos-io/thanos/tree/release-0.42) - 2026 07 16
+## [v0.42.1](https://github.com/thanos-io/thanos/releases/tag/v0.42.1) - 2026 07 16
 
 This change fixes a small issue regarding timeouts in the Shipper component in the Receiver - we've accidentally set them too small. Sorry for that!
 
@@ -81,7 +81,7 @@ This change fixes a small issue regarding timeouts in the Shipper component in t
 
 - [#8920](https://github.com/thanos-io/thanos/pull/8920): receive: bump timeouts
 
-## [v0.42.0](https://github.com/thanos-io/thanos/tree/release-0.42) - 2026 07 08
+## [v0.42.0](https://github.com/thanos-io/thanos/releases/tag/v0.42.0) - 2026 07 08
 
 The biggest new things in this release are, I think, Receive component's improvements regarding tenant's lifecycle handling, ability to have per endpoint configuration, and showing fanout information in Thanos Query. Thank you to everyone for your contributions!
 
@@ -124,7 +124,7 @@ The biggest new things in this release are, I think, Receive component's improve
 
 ### Removed
 
-## [v0.41.0](https://github.com/thanos-io/thanos/tree/release-41.0) - 2026 02 12
+## [v0.41.0](https://github.com/thanos-io/thanos/releases/tag/v0.41.0) - 2026 02 12
 
 ### Fixed
 
@@ -149,7 +149,7 @@ The biggest new things in this release are, I think, Receive component's improve
 - [#8555](https://github.com/thanos-io/thanos/pull/8555): Promu: re-add Darwin and FreeBSD as release platforms
 - [#8661](https://github.com/thanos-io/thanos/pull/8661): Upgrade Prometheus to v3.8.0. `tsdb.enable-native-histograms` flag in Receiver and Ruler becomes a no-op and deprecated. Now native histogram ingestion is always enabled.
 
-## [v0.40.0](https://github.com/thanos-io/thanos/tree/release-0.40) - 2025 10 27
+## [v0.40.0](https://github.com/thanos-io/thanos/releases/tag/v0.40.0) - 2025 10 27
 
 ### Fixed
 
@@ -180,14 +180,14 @@ The biggest new things in this release are, I think, Receive component's improve
 
 ### Removed
 
-## [v0.39.2](https://github.com/thanos-io/thanos/tree/release-0.39) - 2025 07 17
+## [v0.39.2](https://github.com/thanos-io/thanos/releases/tag/v0.39.2) - 2025 07 17
 
 ### Fixed
 
 - [#8374](https://github.com/thanos-io/thanos/pull/8374) Query: fix panic when concurrently accessing annotations map
 - [#8375](https://github.com/thanos-io/thanos/pull/8375) Query: fix native histogram buckets in distributed queries
 
-## [v0.39.1](https://github.com/thanos-io/thanos/tree/release-0.39) - 2025 07 01
+## [v0.39.1](https://github.com/thanos-io/thanos/releases/tag/v0.39.1) - 2025 07 01
 
 Fixes a memory leak issue on query-frontend. The bug only affects v0.39.0.
 
@@ -196,7 +196,7 @@ Fixes a memory leak issue on query-frontend. The bug only affects v0.39.0.
 - [#8349](https://github.com/thanos-io/thanos/pull/8349) Query-Frontend: properly clean up resources
 - [#8338](https://github.com/thanos-io/thanos/pull/8338) Query-Frontend: use original roundtripper + close immediately
 
-## [v0.39.0](https://github.com/thanos-io/thanos/tree/release-0.39) - 2025 06 25
+## [v0.39.0](https://github.com/thanos-io/thanos/releases/tag/v0.39.0) - 2025 06 25
 
 In short: there are a bunch of fixes and small improvements. The shining items in this release are memory usage improvements in Thanos Query and shuffle sharding support in Thanos Receiver. Information about shuffle sharding support is available in the documentation. Thank you to all contributors!
 
@@ -226,7 +226,7 @@ In short: there are a bunch of fixes and small improvements. The shining items i
 - [#8212](https://github.com/thanos-io/thanos/pull/8212) Receive: Ensure forward/replication metrics are incremented in err cases
 - [#8296](https://github.com/thanos-io/thanos/pull/8296) Query: limit LazyRetrieval memory buffer size
 
-## [v0.38.0](https://github.com/thanos-io/thanos/tree/release-0.38) - 03.04.2025
+## [v0.38.0](https://github.com/thanos-io/thanos/releases/tag/v0.38.0) - 03.04.2025
 
 ### Fixed
 - [#8091](https://github.com/thanos-io/thanos/pull/8091) *: Add POST into allowed CORS methods header
@@ -257,7 +257,7 @@ In short: there are a bunch of fixes and small improvements. The shining items i
 
 ### Removed
 
-## [v0.37.2](https://github.com/thanos-io/thanos/tree/release-0.37) - 11.12.2024
+## [v0.37.2](https://github.com/thanos-io/thanos/releases/tag/v0.37.2) - 11.12.2024
 
 ### Fixed
 
@@ -271,7 +271,7 @@ In short: there are a bunch of fixes and small improvements. The shining items i
 
 ### Removed
 
-## [v0.37.1](https://github.com/thanos-io/thanos/tree/release-0.37) - 04.12.2024
+## [v0.37.1](https://github.com/thanos-io/thanos/releases/tag/v0.37.1) - 04.12.2024
 
 ### Fixed
 
@@ -287,7 +287,7 @@ In short: there are a bunch of fixes and small improvements. The shining items i
 
 ### Removed
 
-## [v0.37.0](https://github.com/thanos-io/thanos/tree/release-0.37) - 25.11.2024
+## [v0.37.0](https://github.com/thanos-io/thanos/releases/tag/v0.37.0) - 25.11.2024
 
 ### Fixed
 
@@ -345,7 +345,7 @@ In short: there are a bunch of fixes and small improvements. The shining items i
 - [#7793](https://github.com/thanos-io/thanos/pull/7793) Receive: Disable dedup proxy in multi-tsdb
 - [#7678](https://github.com/thanos-io/thanos/pull/7678) Query: Skip formatting strings if debug logging is disabled
 
-## [v0.36.1](https://github.com/thanos-io/thanos/tree/release-0.36)
+## [v0.36.1](https://github.com/thanos-io/thanos/releases/tag/v0.36.1)
 
 ### Fixed
 
@@ -358,7 +358,7 @@ In short: there are a bunch of fixes and small improvements. The shining items i
 
 ### Removed
 
-## [v0.36.0](https://github.com/thanos-io/thanos/tree/release-0.36)
+## [v0.36.0](https://github.com/thanos-io/thanos/releases/tag/v0.36.0)
 
 ### Fixed
 
@@ -383,7 +383,7 @@ In short: there are a bunch of fixes and small improvements. The shining items i
 
 ### Removed
 
-## [v0.35.1](https://github.com/thanos-io/thanos/tree/release-0.35) - 28.05.2024
+## [v0.35.1](https://github.com/thanos-io/thanos/releases/tag/v0.35.1) - 28.05.2024
 
 ### Fixed
 
@@ -400,7 +400,7 @@ In short: there are a bunch of fixes and small improvements. The shining items i
 
 ### Removed
 
-## [v0.35.0](https://github.com/thanos-io/thanos/tree/release-0.35) - 02.05.2024
+## [v0.35.0](https://github.com/thanos-io/thanos/releases/tag/v0.35.0) - 02.05.2024
 
 ### Fixed
 
@@ -451,7 +451,7 @@ In short: there are a bunch of fixes and small improvements. The shining items i
 
 ### Removed
 
-## [v0.34.1](https://github.com/thanos-io/thanos/tree/release-0.34) - 11.02.24
+## [v0.34.1](https://github.com/thanos-io/thanos/releases/tag/v0.34.1) - 11.02.24
 
 ### Fixed
 
@@ -463,7 +463,7 @@ In short: there are a bunch of fixes and small improvements. The shining items i
 
 ### Removed
 
-## [v0.34.0](https://github.com/thanos-io/thanos/tree/release-0.34) - 26.01.24
+## [v0.34.0](https://github.com/thanos-io/thanos/releases/tag/v0.34.0) - 26.01.24
 
 ### Fixed
 
@@ -497,7 +497,7 @@ In short: there are a bunch of fixes and small improvements. The shining items i
 
 - [#7014](https://github.com/thanos-io/thanos/pull/7014) *: *breaking :warning:* Removed experimental query pushdown feature to simplify query path. This feature has had high complexity for too little benefits. The responsibility for query pushdown will be moved to the distributed mode of the new 'thanos' promql engine.
 
-## [v0.33.0](https://github.com/thanos-io/thanos/tree/release-0.33) - 18.12.2023
+## [v0.33.0](https://github.com/thanos-io/thanos/releases/tag/v0.33.0) - 18.12.2023
 
 ### Fixed
 
@@ -529,7 +529,7 @@ In short: there are a bunch of fixes and small improvements. The shining items i
 
 - [#6686](https://github.com/thanos-io/thanos/pull/6686) Remove deprecated `--log.request.decision` flag. We now use `--request.logging-config` to set logging decisions.
 
-## [v0.32.5](https://github.com/thanos-io/thanos/tree/release-0.32) - 18.10.2023
+## [v0.32.5](https://github.com/thanos-io/thanos/releases/tag/v0.32.5) - 18.10.2023
 
 ### Fixed
 
@@ -543,7 +543,7 @@ In short: there are a bunch of fixes and small improvements. The shining items i
 
 ### Removed
 
-## [v0.32.4](https://github.com/thanos-io/thanos/tree/release-0.32) - 02.10.2023
+## [v0.32.4](https://github.com/thanos-io/thanos/releases/tag/v0.32.4) - 02.10.2023
 
 ### Fixed
 
@@ -555,7 +555,7 @@ In short: there are a bunch of fixes and small improvements. The shining items i
 
 ### Removed
 
-## [v0.32.3](https://github.com/thanos-io/thanos/tree/release-0.32) - 20.09.2023
+## [v0.32.3](https://github.com/thanos-io/thanos/releases/tag/v0.32.3) - 20.09.2023
 
 ### Fixed
 
@@ -574,7 +574,7 @@ In short: there are a bunch of fixes and small improvements. The shining items i
 
 ### Removed
 
-## [v0.32.2](https://github.com/thanos-io/thanos/tree/release-0.32) - 31.08.2023
+## [v0.32.2](https://github.com/thanos-io/thanos/releases/tag/v0.32.2) - 31.08.2023
 
 ### Fixed
 
@@ -589,7 +589,7 @@ In short: there are a bunch of fixes and small improvements. The shining items i
 
 ### Removed
 
-## [v0.32.1](https://github.com/thanos-io/thanos/tree/release-0.32) - 28.08.2023
+## [v0.32.1](https://github.com/thanos-io/thanos/releases/tag/v0.32.1) - 28.08.2023
 
 ### Fixed
 
@@ -606,7 +606,7 @@ In short: there are a bunch of fixes and small improvements. The shining items i
 
 ### Removed
 
-## [v0.32.0](https://github.com/thanos-io/thanos/tree/release-0.32) - 23.08.2023
+## [v0.32.0](https://github.com/thanos-io/thanos/releases/tag/v0.32.0) - 23.08.2023
 
 ### Added
 
@@ -689,7 +689,7 @@ In short: there are a bunch of fixes and small improvements. The shining items i
 - [#6432](https://github.com/thanos-io/thanos/pull/6432) Receive: Remove duplicated `gopkg.in/fsnotify.v1` dependency.
 - [#6332](https://github.com/thanos-io/thanos/pull/6332) *: Remove unmaintained `gzip` dependency.
 
-## [v0.31.0](https://github.com/thanos-io/thanos/tree/release-0.31) - 22.03.2023
+## [v0.31.0](https://github.com/thanos-io/thanos/releases/tag/v0.31.0) - 22.03.2023
 
 ### Added
 
@@ -731,20 +731,20 @@ In short: there are a bunch of fixes and small improvements. The shining items i
 - [#6035](https://github.com/thanos-io/thanos/pull/6035) Tools (replicate): Support all types of matchers to match blocks for replication. Change matcher parameter from string slice to a single string.
 - [#6131](https://github.com/thanos-io/thanos/pull/6131) Store: *breaking :warning:* Use Histograms instead of Summaries for bucket metrics.
 
-## [v0.30.2](https://github.com/thanos-io/thanos/tree/release-0.30) - 28.01.2023
+## [v0.30.2](https://github.com/thanos-io/thanos/releases/tag/v0.30.2) - 28.01.2023
 
 ### Fixed
 
 - [#6066](https://github.com/thanos-io/thanos/pull/6066) Tracing: fixed panic because of nil sampler
 - [#6086](https://github.com/thanos-io/thanos/pull/6086) Store Gateway: Fix store-gateway deadlock due to not close BlockSeriesClient
 
-## [v0.30.1](https://github.com/thanos-io/thanos/tree/release-0.30) - 4.01.2023
+## [v0.30.1](https://github.com/thanos-io/thanos/releases/tag/v0.30.1) - 4.01.2023
 
 ### Fixed
 
 - [#6009](https://github.com/thanos-io/thanos/pull/6009) Query Frontend/Store: fix duplicate metrics registration in Redis client
 
-## [v0.30.0](https://github.com/thanos-io/thanos/tree/release-0.30) - 2.01.2023
+## [v0.30.0](https://github.com/thanos-io/thanos/releases/tag/v0.30.0) - 2.01.2023
 
 NOTE: Querier's `query.promql-engine` flag enabling new PromQL engine is now unhidden. We encourage users to use new experimental PromQL engine for efficiency reasons.
 
@@ -792,7 +792,7 @@ NOTE: Querier's `query.promql-engine` flag enabling new PromQL engine is now unh
 
 - [#5824](https://github.com/thanos-io/thanos/pull/5824) Mixin: Remove noisy `ThanosReceiveTrafficBelowThreshold` alert.
 
-## [v0.29.0](https://github.com/thanos-io/thanos/tree/release-0.29) - 2022.11.03
+## [v0.29.0](https://github.com/thanos-io/thanos/releases/tag/v0.29.0) - 2022.11.03
 
 ### Fixed
 
@@ -838,13 +838,13 @@ NOTE: Querier's `query.promql-engine` flag enabling new PromQL engine is now unh
 
 ### Removed
 
-## [v0.28.1](https://github.com/thanos-io/thanos/tree/release-0.28) - 2022.10.06
+## [v0.28.1](https://github.com/thanos-io/thanos/releases/tag/v0.28.1) - 2022.10.06
 
 ### Fixed
 
 - [#5702](https://github.com/thanos-io/thanos/pull/5702) Store: Upgrade minio-go/v7 to fix panic caused by leaked goroutines.
 
-## [v0.28.0](https://github.com/thanos-io/thanos/tree/release-0.28) - 2022.08.26
+## [v0.28.0](https://github.com/thanos-io/thanos/releases/tag/v0.28.0) - 2022.08.26
 
 ### Fixed
 - [#5502](https://github.com/thanos-io/thanos/pull/5502) Receive: Handle exemplar storage errors as conflict error.
@@ -884,7 +884,7 @@ NOTE: Querier's `query.promql-engine` flag enabling new PromQL engine is now unh
 - [#5588](https://github.com/thanos-io/thanos/pull/5588) Store: Improve index header reading performance by sorting values first.
 - [#5596](https://github.com/thanos-io/thanos/pull/5596) Store: Filter external labels from matchers on LabelValues/LabelNames to improve performance.
 
-## [v0.27.0](https://github.com/thanos-io/thanos/tree/release-0.27) - 2022.07.05
+## [v0.27.0](https://github.com/thanos-io/thanos/releases/tag/v0.27.0) - 2022.07.05
 
 ### Fixed
 - [#5339](https://github.com/thanos-io/thanos/pull/5339) Receive: Fix deadlock on interrupt in routerOnly mode.
@@ -909,7 +909,7 @@ NOTE: Querier's `query.promql-engine` flag enabling new PromQL engine is now unh
 
 - [#5426](https://github.com/thanos-io/thanos/pull/5426) Compactor: Remove an unused flag `--block-sync-concurrency`.
 
-## [v0.26.0](https://github.com/thanos-io/thanos/tree/release-0.26) - 2022.05.05
+## [v0.26.0](https://github.com/thanos-io/thanos/releases/tag/v0.26.0) - 2022.05.05
 
 ### Fixed
 - [#5281](https://github.com/thanos-io/thanos/pull/5281) Blocks: Use correct separators for filesystem paths and object storage paths respectively.
@@ -947,7 +947,7 @@ NOTE: Querier's `query.promql-engine` flag enabling new PromQL engine is now unh
 - [#5204](https://github.com/thanos-io/thanos/pull/5204) Store: Fix data race in advertised label set in bucket store.
 - [#5242](https://github.com/thanos-io/thanos/pull/5242) Ruler: Make ruler use the correct WAL directory.
 
-## [v0.25.1](https://github.com/thanos-io/thanos/tree/release-0.25) - 2022.03.09
+## [v0.25.1](https://github.com/thanos-io/thanos/releases/tag/v0.25.1) - 2022.03.09
 
 The binaries published with this release are built with Go1.17.8 to avoid [CVE-2022-24921](https://cve.mitre.org/cgi-bin/cvename.cgi?name=CVE-2022-24921).
 
@@ -955,7 +955,7 @@ The binaries published with this release are built with Go1.17.8 to avoid [CVE-2
 
 - [#5226](https://github.com/thanos-io/thanos/pull/5226) Rebuild Thanos for v0.25.1 with Go 1.17.8
 
-## [v0.25.0](https://github.com/thanos-io/thanos/tree/release-0.25) - 2022.02.23
+## [v0.25.0](https://github.com/thanos-io/thanos/releases/tag/v0.25.0) - 2022.02.23
 
 ### Added
 
@@ -999,7 +999,7 @@ The binaries published with this release are built with Go1.17.8 to avoid [CVE-2
 - [#5014](https://github.com/thanos-io/thanos/pull/5014) Query: Set default times for `query_exemplars` API.
 - [#5103](https://github.com/thanos-io/thanos/pull/5013) Store: Fix race condition in filesystem client's `Delete()`.
 
-## [v0.24.0](https://github.com/thanos-io/thanos/tree/release-0.24) - 2021.12.22
+## [v0.24.0](https://github.com/thanos-io/thanos/releases/tag/v0.24.0) - 2021.12.22
 
 ### Added
 
@@ -1046,7 +1046,7 @@ The binaries published with this release are built with Go1.17.8 to avoid [CVE-2
 - [#4864](https://github.com/thanos-io/thanos/pull/4864) UI: Remove the old PromQL editor.
 - [#4708](https://github.com/thanos-io/thanos/pull/4708) Receive: Remove gRPC message size limit, which fixes errors commonly seen when receivers forward messages within a hashring.
 
-## [v0.23.2](https://github.com/thanos-io/thanos/tree/release-0.23) - 2021.12.22
+## [v0.23.2](https://github.com/thanos-io/thanos/releases/tag/v0.23.2) - 2021.12.22
 
 ### Fixed
 
@@ -1055,24 +1055,24 @@ The binaries published with this release are built with Go1.17.8 to avoid [CVE-2
 - [#4939](https://github.com/thanos-io/thanos/pull/4939) Sidecar: set Sidecar to NOT READY when it cannot establish a connection with Prometheus
 - [#4864](https://github.com/thanos-io/thanos/pull/4864) UI: Remove the old PromQL editor
 
-## [v0.23.1](https://github.com/thanos-io/thanos/tree/release-0.23) - 2021.10.1
+## [v0.23.1](https://github.com/thanos-io/thanos/releases/tag/v0.23.1) - 2021.10.1
 
 - [#4714](https://github.com/thanos-io/thanos/pull/4714) EndpointSet: Do not use unimplemented yet new InfoAPI to obtain metadata (avoids unnecessary HTTP roundtrip, instrumentation/alerts spam and logs).
 
-## [v0.23.2](https://github.com/thanos-io/thanos/tree/release-0.23) - 2021.12.22
+## [v0.23.2](https://github.com/thanos-io/thanos/releases/tag/v0.23.2) - 2021.12.22
 
 ### Fixed
 
 - [#4795](https://github.com/thanos-io/thanos/pull/4795) Query: Fix deadlock in endpointset.
 - [#4962](https://github.com/thanos-io/thanos/pull/4962) Compact/downsample: fix deadlock if error occurs with some backlog of blocks; fixes [this pull request](https://github.com/thanos-io/thanos/pull/4430). Affected versions are 0.22.0 - 0.23.1.
 
-## [v0.23.1](https://github.com/thanos-io/thanos/tree/release-0.23) - 2021.10.1
+## [v0.23.1](https://github.com/thanos-io/thanos/releases/tag/v0.23.1) - 2021.10.1
 
 ### Fixed
 
 - [#4714](https://github.com/thanos-io/thanos/pull/4714) Endpointset: Do not use info client to obtain metadata.
 
-## [v0.23.0](https://github.com/thanos-io/thanos/tree/release-0.23) - 2021.09.23
+## [v0.23.0](https://github.com/thanos-io/thanos/releases/tag/v0.23.0) - 2021.09.23
 
 ### Added
 
@@ -1103,7 +1103,7 @@ The binaries published with this release are built with Go1.17.8 to avoid [CVE-2
 - [#4421](https://github.com/thanos-io/thanos/pull/4421) *breaking :warning:*: `--store` (in the future, to be renamed to `--endpoints`) now supports passing any APIs from Thanos gRPC APIs: StoreAPI, MetadataAPI, RulesAPI, TargetsAPI and ExemplarsAPI (in oppose in the past you have to put it in hidden `--targets`, `--rules` etc flags). `--store` will now automatically detect what APIs server exposes.
 - [#4669](https://github.com/thanos-io/thanos/pull/4669) Moved Prometheus dependency to v2.30.
 
-## [v0.22.0](https://github.com/thanos-io/thanos/tree/release-0.22) - 2021.07.22
+## [v0.22.0](https://github.com/thanos-io/thanos/releases/tag/v0.22.0) - 2021.07.22
 
 ### Added
 
@@ -1375,7 +1375,7 @@ Highlights:
 - [#3022](https://github.com/thanos-io/thanos/pull/3022) \*: Thanos images are now build with Go 1.15.
 - [#3205](https://github.com/thanos-io/thanos/pull/3205) \*: Updated TSDB to ~2.21
 
-## [v0.15.0](https://github.com/thanos-io/thanos/releases/v0.15.0) - 2020.09.07
+## [v0.15.0](https://github.com/thanos-io/thanos/releases/tag/v0.15.0) - 2020.09.07
 
 Highlights:
 
