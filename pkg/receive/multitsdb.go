@@ -436,6 +436,10 @@ func (t *tenant) startPeriodicHeadCompaction() {
 			return nil
 		}
 
+		if err := db.CompactOOOHead(context.Background()); err != nil {
+			return fmt.Errorf("compact ooo head: %w", err)
+		}
+
 		// Wall-clock time determines whether the head is old enough to compact,
 		// ensuring tenants that stopped receiving samples still get flushed.
 		// The head's data span (MaxTime - MinTime) determines how many blocks
@@ -464,9 +468,6 @@ func (t *tenant) startPeriodicHeadCompaction() {
 			}
 		}
 
-		if err := db.CompactOOOHead(context.Background()); err != nil {
-			return fmt.Errorf("compact ooo head: %w", err)
-		}
 		return nil
 	}
 
