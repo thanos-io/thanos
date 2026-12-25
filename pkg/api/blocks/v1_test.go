@@ -35,6 +35,42 @@ func TestMain(m *testing.M) {
 	custom.TolerantVerifyLeakMain(m)
 }
 
+func TestBlocksEndpointReturnsSnapshot(t *testing.T) {
+	for _, view := range []string{"", "loaded"} {
+		api := &BlocksAPI{
+			globalBlocksInfo: &BlocksInfo{
+				Label:       "global",
+				Blocks:      []metadata.Meta{{}},
+				RefreshedAt: time.Unix(1, 0),
+			},
+			loadedBlocksInfo: &BlocksInfo{
+				Label:       "loaded",
+				Blocks:      []metadata.Meta{{}},
+				RefreshedAt: time.Unix(1, 0),
+			},
+		}
+
+		req, err := http.NewRequest(http.MethodGet, "http://example.com/blocks?view="+view, nil)
+		testutil.Ok(t, err)
+		got, _, apiErr, releaseResources := api.blocks(req)
+		t.Cleanup(releaseResources)
+		if apiErr != nil {
+			t.Fatalf("unexpected API error: %s", apiErr)
+		}
+
+		var expected BlocksInfo
+		if view == "loaded" {
+			expected = *api.loadedBlocksInfo
+			api.SetLoaded(nil, nil)
+		} else {
+			expected = *api.globalBlocksInfo
+			api.SetGlobal(nil, nil)
+		}
+
+		testutil.Equals(t, &expected, got)
+	}
+}
+
 type endpointTestCase struct {
 	endpoint baseAPI.ApiFunc
 	params   map[string]string

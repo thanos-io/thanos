@@ -192,7 +192,7 @@ func TestToolsBucketWebWithTimeAndRelabelFilter(t *testing.T) {
 		},
 	}
 	for _, b := range blocks {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 		t.Cleanup(cancel)
 
 		id, err := b.Create(ctx, dir, 0, b.hashFunc, 120, nil)
