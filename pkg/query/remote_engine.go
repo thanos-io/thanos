@@ -24,12 +24,20 @@ import (
 
 	"github.com/thanos-io/promql-engine/api"
 	"github.com/thanos-io/thanos/pkg/api/query/querypb"
+	"github.com/thanos-io/thanos/pkg/extannotations"
 	"github.com/thanos-io/thanos/pkg/info/infopb"
 	"github.com/thanos-io/thanos/pkg/server/http/middleware"
 	"github.com/thanos-io/thanos/pkg/store"
 	"github.com/thanos-io/thanos/pkg/store/storepb/prompb"
 	grpc_tracing "github.com/thanos-io/thanos/pkg/tracing/tracing_middleware"
 )
+
+func remoteEngineWarning(remoteAddr, warning string) error {
+	if extannotations.IsPromQLAnnotation(warning) {
+		return errors.New(warning)
+	}
+	return errors.Errorf("remote query warning (%s): %s", remoteAddr, warning)
+}
 
 type RemoteEndpointsCreator func(
 	replicaLabels []string,
@@ -377,7 +385,7 @@ func (r *remoteQuery) Exec(ctx context.Context) *promql.Result {
 			}
 
 			if warn := msg.GetWarnings(); warn != "" {
-				warnings.Add(errors.Errorf("remote query warning (%s): %s", r.remoteAddr, warn))
+				warnings.Add(remoteEngineWarning(r.remoteAddr, warn))
 				continue
 			}
 			if s := msg.GetStats(); s != nil {
@@ -456,7 +464,7 @@ func (r *remoteQuery) Exec(ctx context.Context) *promql.Result {
 		}
 
 		if warn := msg.GetWarnings(); warn != "" {
-			warnings.Add(errors.Errorf("remote query warning (%s): %s", r.remoteAddr, warn))
+			warnings.Add(remoteEngineWarning(r.remoteAddr, warn))
 			continue
 		}
 		if s := msg.GetStats(); s != nil {
