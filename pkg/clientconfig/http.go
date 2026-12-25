@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"path"
 	"sync"
 	"time"
@@ -228,8 +229,16 @@ func NewRoundTripperFromConfig(cfg config_util.HTTPClientConfig, transportConfig
 	return config_util.NewTLSRoundTripper(tlsConfig, rtConfig, newRT)
 }
 
+func expandHTTPClientCredentialEnv(cfg HTTPClientConfig) HTTPClientConfig {
+	cfg.BearerToken = os.ExpandEnv(cfg.BearerToken)
+	cfg.BasicAuth.Username = os.ExpandEnv(cfg.BasicAuth.Username)
+	cfg.BasicAuth.Password = os.ExpandEnv(cfg.BasicAuth.Password)
+	return cfg
+}
+
 // NewHTTPClient returns a new HTTP client.
 func NewHTTPClient(cfg HTTPClientConfig, name string) (*http.Client, error) {
+	cfg = expandHTTPClientCredentialEnv(cfg)
 	httpClientConfig := config_util.HTTPClientConfig{
 		BearerToken:     config_util.Secret(cfg.BearerToken),
 		BearerTokenFile: cfg.BearerTokenFile,

@@ -24,6 +24,25 @@ import (
 	config_util "github.com/prometheus/common/config"
 )
 
+func TestExpandHTTPClientCredentialEnv(t *testing.T) {
+	t.Setenv("THANOS_TEST_USERNAME", "admin")
+	t.Setenv("THANOS_TEST_PASSWORD", "secret")
+	t.Setenv("THANOS_TEST_BEARER", "token")
+
+	cfg := HTTPClientConfig{
+		BearerToken: "${THANOS_TEST_BEARER}",
+		BasicAuth: BasicAuth{
+			Username: "${THANOS_TEST_USERNAME}",
+			Password: "$THANOS_TEST_PASSWORD",
+		},
+	}
+	cfg = expandHTTPClientCredentialEnv(cfg)
+
+	testutil.Equals(t, "admin", cfg.BasicAuth.Username)
+	testutil.Equals(t, "secret", cfg.BasicAuth.Password)
+	testutil.Equals(t, "token", cfg.BearerToken)
+}
+
 func TestNewHTTPClientConfigFromYAML(t *testing.T) {
 	for _, tc := range []struct {
 		desc string
