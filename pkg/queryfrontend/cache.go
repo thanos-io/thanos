@@ -46,9 +46,9 @@ func (t thanosCacheKeyGenerator) GenerateCacheKey(userID string, r queryrange.Re
 		case *ThanosQueryRangeRequest:
 			return t.generateQueryRangeCacheKey(userID, tr, tr.Step, splitInterval, currentInterval)
 		case *ThanosLabelsRequest:
-			return fmt.Sprintf("fe:%s:%s:%s:%d:%d", userID, tr.Label, tr.Matchers, splitInterval, currentInterval)
+			return fmt.Sprintf("fe:%s:%s:%s:%d:%d:%d", userID, tr.Label, tr.Matchers, tr.Limit, splitInterval, currentInterval)
 		case *ThanosSeriesRequest:
-			return fmt.Sprintf("fe:%s:%s:%d:%d", userID, tr.Matchers, splitInterval, currentInterval)
+			return fmt.Sprintf("fe:%s:%s:%d:%d:%d", userID, tr.Matchers, tr.Limit, splitInterval, currentInterval)
 		}
 	}
 
