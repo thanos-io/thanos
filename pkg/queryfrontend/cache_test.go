@@ -181,6 +181,24 @@ func TestGenerateCacheKey(t *testing.T) {
 			},
 			expected: `fe::up:[[foo="bar"] [baz="qux"]]:3600000:0`,
 		},
+		{
+			name: "series replica labels",
+			req: &ThanosSeriesRequest{
+				Start:         0,
+				ReplicaLabels: []string{"prometheus", "pod"},
+				SplitInterval: time.Hour,
+			},
+			expected: "fe::[]:[pod prometheus]:3600000:0",
+		},
+		{
+			name: "series replica labels canonical order",
+			req: &ThanosSeriesRequest{
+				Start:         0,
+				ReplicaLabels: []string{"pod", "prometheus"},
+				SplitInterval: time.Hour,
+			},
+			expected: "fe::[]:[pod prometheus]:3600000:0",
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			key := splitter.GenerateCacheKey("", tc.req)
