@@ -9,6 +9,29 @@ import (
 	"github.com/efficientgo/core/testutil"
 )
 
+func TestClientConfigCompression(t *testing.T) {
+	t.Run("compression alone does not use global TLS config", func(t *testing.T) {
+		testutil.Assert(t, !(&clientConfig{Compression: "snappy"}).UseGlobalTLSOpts())
+	})
+
+	t.Run("empty compression uses global config", func(t *testing.T) {
+		testutil.Assert(t, (&clientConfig{}).UseGlobalTLSOpts())
+	})
+
+	t.Run("default compression is validated", func(t *testing.T) {
+		cfg := &EndpointConfig{
+			DefaultClientConfig: clientConfig{Compression: "gzip"},
+		}
+		testutil.NotOk(t, validateEndpointConfig(cfg))
+	})
+
+	t.Run("default compression defaults to none", func(t *testing.T) {
+		cfg := &EndpointConfig{}
+		testutil.Ok(t, validateEndpointConfig(cfg))
+		testutil.Equals(t, "none", cfg.DefaultClientConfig.Compression)
+	})
+}
+
 func TestPerEndpointTLSConfig(t *testing.T) {
 	globalTLSConfig := &tlsConfig{
 		Enabled:  new(true),
