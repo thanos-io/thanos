@@ -22,6 +22,34 @@ func TestSplitQuery(t *testing.T) {
 		interval time.Duration
 	}{
 		{
+			input: &ThanosLabelsRequest{
+				Start: 60 * 60 * seconds,
+				End:   60 * 60 * seconds,
+			},
+			expected: []queryrange.Request{
+				&ThanosLabelsRequest{
+					Start:         60 * 60 * seconds,
+					End:           60 * 60 * seconds,
+					SplitInterval: day,
+				},
+			},
+			interval: day,
+		},
+		{
+			input: &ThanosSeriesRequest{
+				Start: 60 * 60 * seconds,
+				End:   60 * 60 * seconds,
+			},
+			expected: []queryrange.Request{
+				&ThanosSeriesRequest{
+					Start:         60 * 60 * seconds,
+					End:           60 * 60 * seconds,
+					SplitInterval: day,
+				},
+			},
+			interval: day,
+		},
+		{
 			input: &ThanosQueryRangeRequest{
 				Start: 0,
 				End:   60 * 60 * seconds,
