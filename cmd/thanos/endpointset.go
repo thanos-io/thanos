@@ -88,6 +88,7 @@ func (cfg *clientConfig) UseGlobalTLSOpts() bool {
 		cfg.TLSConfig.KeyFile == nil &&
 		cfg.TLSConfig.CAFile == nil &&
 		cfg.ServerName == "" &&
+		cfg.Compression == "" &&
 		cfg.TLSConfig.MinVersion == nil &&
 		cfg.TLSConfig.InsecureSkipVerification == nil
 }
@@ -209,6 +210,9 @@ func (er *endpointConfigProvider) addStaticEndpoints(cfg *EndpointConfig) {
 }
 
 func validateEndpointConfig(cfg *EndpointConfig) error {
+	if err := cfg.DefaultClientConfig.validateCompression(); err != nil {
+		return errors.Newf("default client config: %v", err)
+	}
 	for i := range cfg.Endpoints {
 		ecfg := &cfg.Endpoints[i]
 		if dns.IsDynamicNode(ecfg.Address) && ecfg.Strict {
@@ -455,6 +459,9 @@ func setupEndpointSet(
 		endpointConfig := configProvider.config()
 
 		// Use YAML config over flags when present.
+		if endpointConfig.DefaultClientConfig.Compression != "" {
+			globalCompression = endpointConfig.DefaultClientConfig.Compression
+		}
 		if !endpointConfig.DefaultClientConfig.UseGlobalTLSOpts() {
 			// Set missing fields to safe defaults before use.
 			endpointConfig.DefaultClientConfig.TLSConfig.applyDefaults(nil)
@@ -524,9 +531,8 @@ func setupEndpointSet(
 			endpointDialOpts := append(dialOpts, tlsOpt)
 
 			var compression string
-			if useGlobalConfig {
-				compression = globalCompression
-			} else {
+			compression = globalCompression
+			if ecfg.ClientConfig.Compression != "" {
 				compression = ecfg.ClientConfig.Compression
 			}
 			if compression != "none" {
