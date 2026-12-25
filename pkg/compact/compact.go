@@ -58,6 +58,7 @@ type Syncer struct {
 	fetcher                  block.MetadataFetcher
 	mtx                      sync.Mutex
 	blocks                   map[ulid.ULID]*metadata.Meta
+	ignoredMetas             map[ulid.ULID]struct{}
 	partial                  map[ulid.ULID]error
 	metrics                  *SyncerMetrics
 	duplicateBlocksFilter    block.DeduplicateFilter
@@ -124,6 +125,7 @@ func NewMetaSyncerWithMetrics(logger log.Logger, metrics *SyncerMetrics, bkt obj
 		bkt:                      bkt,
 		fetcher:                  fetcher,
 		blocks:                   map[ulid.ULID]*metadata.Meta{},
+		ignoredMetas:             map[ulid.ULID]struct{}{},
 		metrics:                  metrics,
 		duplicateBlocksFilter:    duplicateBlocksFilter,
 		ignoreDeletionMarkFilter: ignoreDeletionMarkFilter,
@@ -169,8 +171,20 @@ func (s *Syncer) SyncMetas(ctx context.Context) error {
 	s.mtx.Lock()
 	s.blocks = container.(metasContainer).metas
 	s.partial = container.(metasContainer).partial
+	for id := range s.ignoredMetas {
+		delete(s.blocks, id)
+	}
 	s.mtx.Unlock()
 	return nil
+}
+
+// IgnoreMeta removes a block meta from in-memory planning state after it is
+// successfully marked for deletion.
+func (s *Syncer) IgnoreMeta(id ulid.ULID) {
+	s.mtx.Lock()
+	defer s.mtx.Unlock()
+	s.ignoredMetas[id] = struct{}{}
+	delete(s.blocks, id)
 }
 
 // Partial returns partial blocks since last sync.
@@ -456,6 +470,7 @@ type Group struct {
 	blockFilesConcurrency         int
 	compactBlocksFetchConcurrency int
 	extensions                    any
+	onBlockMarkedForDeletion      func(ulid.ULID)
 }
 
 // NewGroup returns a new compaction group.
@@ -1395,6 +1410,9 @@ func (cg *Group) deleteBlock(id ulid.ULID, bdir string, blockDeletableChecker Bl
 		if err := block.MarkForDeletion(delCtx, cg.logger, cg.bkt, id, "source of compacted block", cg.blocksMarkedForDeletion); err != nil {
 			return errors.Wrapf(err, "mark block %s for deletion from bucket", id)
 		}
+		if cg.onBlockMarkedForDeletion != nil {
+			cg.onBlockMarkedForDeletion(id)
+		}
 	}
 	return nil
 }
@@ -1608,6 +1626,7 @@ func (c *BucketCompactor) Compact(ctx context.Context) (rerr error) {
 			if len(g.IDs()) == 1 {
 				continue
 			}
+			g.onBlockMarkedForDeletion = c.sy.IgnoreMeta
 			select {
 			case groupErr := <-errChan:
 				groupErrs.Add(groupErr)
