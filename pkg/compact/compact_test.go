@@ -41,6 +41,18 @@ import (
 	storetestutil "github.com/thanos-io/thanos/pkg/store/storepb/testutil"
 )
 
+func TestSyncerIgnoreMeta(t *testing.T) {
+	id := ulid.MustParse("01ARZ3NDEKTSV4RRFFQ69G5FAV")
+	s := &Syncer{
+		blocks:       map[ulid.ULID]*metadata.Meta{id: {BlockMeta: tsdb.BlockMeta{ULID: id}}},
+		ignoredMetas: map[ulid.ULID]struct{}{},
+	}
+
+	s.IgnoreMeta(id)
+	testutil.Equals(t, 0, len(s.Metas()))
+	testutil.Equals(t, 1, len(s.ignoredMetas))
+}
+
 func TestHaltError(t *testing.T) {
 	t.Parallel()
 
