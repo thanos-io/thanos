@@ -28,6 +28,20 @@ import (
 	"github.com/thanos-io/thanos/pkg/store/labelpb"
 )
 
+func parseMetadataLimitParam(s string) (int, error) {
+	if s == "" {
+		return 0, nil
+	}
+	limit, err := strconv.Atoi(s)
+	if err != nil {
+		return 0, httpgrpc.Errorf(http.StatusBadRequest, `cannot parse %q to a valid limit`, s)
+	}
+	if limit < 0 {
+		return 0, httpgrpc.Errorf(http.StatusBadRequest, "limit must be non-negative")
+	}
+	return limit, nil
+}
+
 // labelsCodec is used to encode/decode Thanos labels and series requests and responses.
 type labelsCodec struct {
 	partialResponse          bool
@@ -43,7 +57,15 @@ func NewThanosLabelsCodec(partialResponse bool, defaultMetadataTimeRange time.Du
 }
 
 // MergeResponse merges multiple responses into a single Response. It needs to dedup the responses and ensure the order.
-func (c labelsCodec) MergeResponse(_ queryrange.Request, responses ...queryrange.Response) (queryrange.Response, error) {
+func (c labelsCodec) MergeResponse(r queryrange.Request, responses ...queryrange.Response) (queryrange.Response, error) {
+	limit := 0
+	switch req := r.(type) {
+	case *ThanosLabelsRequest:
+		limit = req.Limit
+	case *ThanosSeriesRequest:
+		limit = req.Limit
+	}
+
 	if len(responses) == 0 {
 		// Empty response for label_names, label_values and series API.
 		return &ThanosLabelsResponse{
@@ -54,13 +76,17 @@ func (c labelsCodec) MergeResponse(_ queryrange.Request, responses ...queryrange
 
 	switch responses[0].(type) {
 	case *ThanosLabelsResponse:
-		if len(responses) == 1 {
-			return responses[0], nil
-		}
 		set := make(map[string]struct{})
+		var warnings []string
+		var headers []*ResponseHeader
+		if len(responses) == 1 {
+			headers = responses[0].(*ThanosLabelsResponse).Headers
+		}
 
 		for _, res := range responses {
-			for _, value := range res.(*ThanosLabelsResponse).Data {
+			labelRes := res.(*ThanosLabelsResponse)
+			warnings = appendWarnings(warnings, labelRes.Warnings)
+			for _, value := range labelRes.Data {
 				if _, ok := set[value]; !ok {
 					set[value] = struct{}{}
 				}
@@ -72,17 +98,30 @@ func (c labelsCodec) MergeResponse(_ queryrange.Request, responses ...queryrange
 		}
 
 		sort.Strings(lbls)
+		if limit > 0 && len(lbls) > limit {
+			lbls = lbls[:limit]
+			warnings = appendWarnings(warnings, []string{"results truncated due to limit"})
+		}
 		return &ThanosLabelsResponse{
-			Status: queryrange.StatusSuccess,
-			Data:   lbls,
+			Status:   queryrange.StatusSuccess,
+			Data:     lbls,
+			Warnings: warnings,
+			Headers:  headers,
 		}, nil
 	case *ThanosSeriesResponse:
 		seriesData := make(labelpb.ZLabelSets, 0)
+		var warnings []string
+		var headers []*ResponseHeader
+		if len(responses) == 1 {
+			headers = responses[0].(*ThanosSeriesResponse).Headers
+		}
 
 		uniqueSeries := make(map[string]struct{})
 		for _, res := range responses {
-			for _, series := range res.(*ThanosSeriesResponse).Data {
-				s := series.PromLabels().String()
+			seriesRes := res.(*ThanosSeriesResponse)
+			warnings = appendWarnings(warnings, seriesRes.Warnings)
+			for _, series := range seriesRes.Data {
+				s := zLabelSetKey(series)
 				if _, ok := uniqueSeries[s]; !ok {
 					seriesData = append(seriesData, series)
 					uniqueSeries[s] = struct{}{}
@@ -91,13 +130,46 @@ func (c labelsCodec) MergeResponse(_ queryrange.Request, responses ...queryrange
 		}
 
 		sort.Sort(seriesData)
+		if limit > 0 && len(seriesData) > limit {
+			seriesData = seriesData[:limit]
+			warnings = appendWarnings(warnings, []string{"results truncated due to limit"})
+		}
 		return &ThanosSeriesResponse{
-			Status: queryrange.StatusSuccess,
-			Data:   seriesData,
+			Status:   queryrange.StatusSuccess,
+			Data:     seriesData,
+			Warnings: warnings,
+			Headers:  headers,
 		}, nil
 	default:
 		return nil, httpgrpc.Errorf(http.StatusInternalServerError, "invalid response format")
 	}
+}
+
+func appendWarnings(dst, src []string) []string {
+	for _, warning := range src {
+		found := false
+		for _, existing := range dst {
+			if existing == warning {
+				found = true
+				break
+			}
+		}
+		if !found {
+			dst = append(dst, warning)
+		}
+	}
+	return dst
+}
+
+func zLabelSetKey(series labelpb.ZLabelSet) string {
+	var b strings.Builder
+	for _, label := range series.Labels {
+		b.WriteString(label.Name)
+		b.WriteByte(0)
+		b.WriteString(label.Value)
+		b.WriteByte(0)
+	}
+	return b.String()
 }
 
 func (c labelsCodec) DecodeRequest(_ context.Context, r *http.Request, forwardHeaders []string) (queryrange.Request, error) {
@@ -141,6 +213,9 @@ func (c labelsCodec) EncodeRequest(ctx context.Context, r queryrange.Request) (*
 		if len(thanosReq.StoreMatchers) > 0 {
 			params[queryv1.StoreMatcherParam] = matchersToStringSlice(thanosReq.StoreMatchers)
 		}
+		if thanosReq.Limit > 0 {
+			params["limit"] = []string{strconv.Itoa(thanosReq.Limit)}
+		}
 
 		if strings.Contains(thanosReq.Path, "/api/v1/label/") {
 			u := &url.URL{
@@ -182,6 +257,9 @@ func (c labelsCodec) EncodeRequest(ctx context.Context, r queryrange.Request) (*
 		}
 		if len(thanosReq.StoreMatchers) > 0 {
 			params[queryv1.StoreMatcherParam] = matchersToStringSlice(thanosReq.StoreMatchers)
+		}
+		if thanosReq.Limit > 0 {
+			params["limit"] = []string{strconv.Itoa(thanosReq.Limit)}
 		}
 
 		req, err = http.NewRequest(http.MethodPost, thanosReq.Path, bytes.NewBufferString(params.Encode()))
@@ -306,6 +384,11 @@ func (c labelsCodec) parseLabelsRequest(r *http.Request, op string, forwardHeade
 		return nil, err
 	}
 
+	result.Limit, err = parseMetadataLimitParam(r.FormValue("limit"))
+	if err != nil {
+		return nil, err
+	}
+
 	result.Path = r.URL.Path
 
 	if op == labelValuesOp {
@@ -365,6 +448,11 @@ func (c labelsCodec) parseSeriesRequest(r *http.Request, forwardHeaders []string
 	}
 
 	result.StoreMatchers, err = parseMatchersParam(r.Form, queryv1.StoreMatcherParam)
+	if err != nil {
+		return nil, err
+	}
+
+	result.Limit, err = parseMetadataLimitParam(r.FormValue("limit"))
 	if err != nil {
 		return nil, err
 	}
