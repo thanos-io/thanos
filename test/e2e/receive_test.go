@@ -486,7 +486,7 @@ test_metric{a="2", b="2"} 1`)
 
 		expectedReplicationFactor := 3.0
 
-		queryAndAssert(t, ctx, q.Endpoint("http"), func() string { return "count(up) by (prometheus)" }, time.Now, promclient.QueryOptions{
+		queryWaitAndAssert(t, ctx, q.Endpoint("http"), func() string { return "count(up) by (prometheus)" }, time.Now, promclient.QueryOptions{
 			Deduplicate: false,
 		}, model.Vector{
 			&model.Sample{
