@@ -99,7 +99,11 @@ func splitQuery(r queryrange.Request, interval time.Duration, p parser.Parser) (
 		}
 	case SplitRequest:
 		dur := int64(interval / time.Millisecond)
-		for start := r.GetStart(); start < r.GetEnd(); start = start + dur {
+		start := r.GetStart()
+		if start == r.GetEnd() {
+			reqs = append(reqs, tr.WithSplitInterval(interval).WithStartEnd(start, start))
+		}
+		for ; start < r.GetEnd(); start = start + dur {
 			end := min(start+dur, r.GetEnd())
 
 			reqs = append(reqs, tr.WithSplitInterval(interval).WithStartEnd(start, end))
