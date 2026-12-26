@@ -818,3 +818,19 @@ func TestChunkXOR2MarshalAndNumSamples(t *testing.T) {
 	testutil.Equals(t, 1, stats.Chunks)
 	testutil.Equals(t, 3, stats.Samples)
 }
+
+func TestSeriesStatsCounter_CountSeries(t *testing.T) {
+	seriesA := []labelpb.ZLabel{{Name: "__name__", Value: "up"}, {Name: "job", Value: "a"}}
+	seriesB := []labelpb.ZLabel{{Name: "__name__", Value: "up"}, {Name: "job", Value: "b"}}
+
+	// A single logical series can arrive split across several responses, so the
+	// counter must only count a new series when the labelset actually changes.
+	var c SeriesStatsCounter
+	c.CountSeries(seriesA)
+	c.CountSeries(seriesA)
+	c.CountSeries(seriesB)
+	c.CountSeries(seriesB)
+	c.CountSeries(seriesA)
+
+	testutil.Equals(t, 3, c.Series)
+}
