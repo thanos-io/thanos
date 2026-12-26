@@ -17,7 +17,6 @@ import (
 
 	"github.com/go-kit/log"
 	"github.com/go-kit/log/level"
-	"github.com/golang/groupcache/singleflight"
 	"github.com/oklog/ulid/v2"
 	"github.com/opentracing/opentracing-go"
 	"github.com/pkg/errors"
@@ -64,7 +63,100 @@ type Syncer struct {
 	ignoreDeletionMarkFilter *block.IgnoreDeletionMarkFilter
 	syncMetasTimeout         time.Duration
 
-	g singleflight.Group
+	flight syncFlight
+}
+
+type freshMetadataFetcher interface {
+	FetchFresh(ctx context.Context) (metas map[ulid.ULID]*metadata.Meta, partial map[ulid.ULID]error, err error)
+}
+
+type syncFlightCall struct {
+	done chan struct{}
+	err  error
+}
+
+type syncFlight struct {
+	mu           sync.Mutex
+	active       *syncFlightCall
+	waitingFresh int
+}
+
+// do runs fn with single-flight mutual exclusion.
+// When fresh is false, a caller arriving while a sync is in flight waits for and shares that sync.
+// When fresh is true, a caller never joins an already-started sync; it waits for the active sync
+// to finish and then participates in a subsequent sync that starts strictly after do was called.
+func (g *syncFlight) do(ctx context.Context, fresh bool, fn func(ctx context.Context, useFresh bool) error) error {
+	countedFresh := false
+	defer func() {
+		if countedFresh {
+			g.mu.Lock()
+			g.waitingFresh--
+			g.mu.Unlock()
+		}
+	}()
+
+	for {
+		g.mu.Lock()
+		if g.active == nil {
+			useFresh := fresh || countedFresh || g.waitingFresh > 0
+			if countedFresh {
+				g.waitingFresh--
+				countedFresh = false
+			}
+			c := &syncFlightCall{done: make(chan struct{})}
+			g.active = c
+			g.mu.Unlock()
+
+			var err error
+			panicked := true
+			func() {
+				defer func() {
+					g.mu.Lock()
+					if panicked {
+						c.err = errors.New("sync metas panicked")
+					} else {
+						c.err = err
+					}
+					close(c.done)
+					g.active = nil
+					g.mu.Unlock()
+				}()
+				err = fn(ctx, useFresh)
+				panicked = false
+			}()
+			return err
+		}
+
+		active := g.active
+		if !fresh {
+			if countedFresh {
+				g.waitingFresh--
+				countedFresh = false
+			}
+			g.mu.Unlock()
+			select {
+			case <-active.done:
+				return active.err
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+
+		if !countedFresh {
+			g.waitingFresh++
+			countedFresh = true
+		}
+		g.mu.Unlock()
+
+		select {
+		case <-active.done:
+			// The active sync completed strictly after this call started, so any
+			// subsequent sync begins after this call and is safe to join.
+			fresh = false
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
 }
 
 // SyncerMetrics holds metrics tracked by the syncer. This struct and its fields are exported
@@ -147,29 +239,58 @@ func UntilNextDownsampling(m *metadata.Meta) (time.Duration, error) {
 }
 
 // SyncMetas synchronizes local state of block metas with what we have in the bucket.
+// It never reuses an in-flight sync that started before SyncMetas was called so that
+// callers (such as compaction after uploading a replacement block) always observe
+// bucket mutations made prior to the call.
 func (s *Syncer) SyncMetas(ctx context.Context) error {
-	var cancel = func() {}
-	if s.syncMetasTimeout > 0 {
-		ctx, cancel = context.WithTimeout(ctx, s.syncMetasTimeout)
-	}
-	defer cancel()
+	return s.syncMetas(ctx, true)
+}
 
-	type metasContainer struct {
-		metas   map[ulid.ULID]*metadata.Meta
-		partial map[ulid.ULID]error
-	}
+// SyncMetasCoalesced synchronizes local state of block metas with the bucket, joining
+// any already in-flight sync instead of forcing a new one. Intended for read-only
+// background observers such as progress metric calculators.
+func (s *Syncer) SyncMetasCoalesced(ctx context.Context) error {
+	return s.syncMetas(ctx, false)
+}
 
-	container, err := s.g.Do("", func() (any, error) {
-		metas, partial, err := s.fetcher.Fetch(ctx)
-		return metasContainer{metas, partial}, err
+func (s *Syncer) syncMetas(ctx context.Context, fresh bool) error {
+	err := s.flight.do(ctx, fresh, func(flightCtx context.Context, useFresh bool) error {
+		fetchCtx := flightCtx
+		var cancel context.CancelFunc = func() {}
+		if s.syncMetasTimeout > 0 {
+			fetchCtx, cancel = context.WithTimeout(flightCtx, s.syncMetasTimeout)
+		}
+		defer cancel()
+
+		var (
+			metas   map[ulid.ULID]*metadata.Meta
+			partial map[ulid.ULID]error
+			err     error
+		)
+		if useFresh {
+			if freshFetcher, ok := s.fetcher.(freshMetadataFetcher); ok {
+				metas, partial, err = freshFetcher.FetchFresh(fetchCtx)
+			} else {
+				metas, partial, err = s.fetcher.Fetch(fetchCtx)
+			}
+		} else {
+			metas, partial, err = s.fetcher.Fetch(fetchCtx)
+		}
+		if err != nil {
+			return err
+		}
+
+		// Update synced state before releasing the active flight so an earlier
+		// flight can never overwrite a newer flight's snapshot.
+		s.mtx.Lock()
+		s.blocks = metas
+		s.partial = partial
+		s.mtx.Unlock()
+		return nil
 	})
 	if err != nil {
 		return retry(err)
 	}
-	s.mtx.Lock()
-	s.blocks = container.(metasContainer).metas
-	s.partial = container.(metasContainer).partial
-	s.mtx.Unlock()
 	return nil
 }
 

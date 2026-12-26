@@ -656,7 +656,7 @@ func runCompact(
 
 				return runutil.Repeat(conf.progressCalculateInterval, ctx.Done(), func() error {
 
-					if err := sy.SyncMetas(ctx); err != nil {
+					if err := sy.SyncMetasCoalesced(ctx); err != nil {
 						// The RetryError signals that we hit an retriable error (transient error, no connection).
 						// You should alert on this being triggered too frequently.
 						if compact.IsRetryError(err) {
