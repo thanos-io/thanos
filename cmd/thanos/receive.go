@@ -563,7 +563,7 @@ func runReceive(
 		}
 	}
 
-	{
+	if conf.replicationProtocol == string(receive.CapNProtoReplication) {
 		capNProtoWriter := receive.NewCapNProtoWriter(logger, dbs, &receive.CapNProtoWriterOptions{
 			TooFarInFutureTimeWindow: int64(time.Duration(*conf.tsdbTooFarInFutureTimeWindow)),
 		})
