@@ -12,20 +12,46 @@ We use *breaking :warning:* to mark changes that are not backward compatible (re
 
 ### Added
 
+### Fixed
+
+### Changed
+
+## [v0.43.0-rc.0](https://github.com/thanos-io/thanos/tree/release-0.43) - 2026 12 26 (in progress)
+
+### Added
+
+- [#9128](https://github.com/thanos-io/thanos/pull/9128): Receive: Accept Prometheus Remote Write 2.0 (`io.prometheus.write.v2.Request`), including the `mode` content type parameter. Metadata and start timestamps are not stored. (Initial support in [#8913](https://github.com/thanos-io/thanos/pull/8913).)
+- [#9146](https://github.com/thanos-io/thanos/pull/9146): Rule: Support the `metadata` block (`type`, `unit`, `help`) on recording rules. Add `metadata-wal-records` (stateless Ruler, sends metadata over Remote Write 2.0) and `type-and-unit-labels` (adds `__type__` and `__unit__` labels) to `--enable-feature`.
+- [#9133](https://github.com/thanos-io/thanos/pull/9133): *: Add `google_iam` to the HTTP client config, so Rule can authenticate against Google Cloud APIs such as Cloud Monitoring's Prometheus query endpoint.
+- [#8619](https://github.com/thanos-io/thanos/pull/8619): UI: Add time range filtering to the blocks page.
 - [#9213](https://github.com/thanos-io/thanos/pull/9213): Rule: Add `st-storage` option to `--enable-feature` in stateless Thanos Ruler to support Remote Write 2.0 `stateless-st` mode.
 - [#9200](https://github.com/thanos-io/thanos/pull/9200): Rule: Expose `RawExpr`, `FiredAt`, `toJson`, and `addDuration` in `--alert.query-template` for structured alert source URLs.
-- [#9172](https://github.com/thanos-io/thanos/pull/9172): *: Add end-to-end XOR2 float chunk encoding support across StoreAPI, Sidecar, Store Gateway, Query, Receive, Rule, and Compactor (`--tsdb.float-chunk-encoding` on Receive and Rule, `--compact.float-chunk-encoding` on Compactor). Upgrade all Queriers (and any other StoreAPI clients) before enabling `xor2` or uploading XOR2 blocks.
+- [#9172](https://github.com/thanos-io/thanos/pull/9172): *: Add end-to-end XOR2 float chunk encoding support across StoreAPI, Sidecar, Store Gateway, Query, Receive, Rule, and Compactor (`--tsdb.float-chunk-encoding` on Receive and Rule, `--compact.float-chunk-encoding` on Compactor). Upgrade all Queriers (and any other StoreAPI clients) before enabling `xor2` or uploading XOR2 blocks. Older Store Gateways and Compactors cannot read XOR2 blocks either, so do not roll them back once such blocks exist. Samples carrying a start timestamp are re-encoded as XOR2 by the Compactor even with the default `xor`.
 - [#9086](https://github.com/thanos-io/thanos/pull/9086) Thanos Receive: Add `--tsdb.block-reload-interval` to configure the TSDB block reload and head-chunk memory-mapping interval.
 - [#9059](https://github.com/thanos-io/thanos/issues/9059) Store: Add `thanos_bucket_store_chunk_pool_used_bytes` and `thanos_bucket_store_chunk_pool_max_bytes` gauges for the chunk pool.
 - [#8356](https://github.com/thanos-io/thanos/pull/8356): receive: Add retry-after backoff with jitter via header field to active-series-limiting (429) and quorum-unavailable (503) responses
 - [#8882](https://github.com/thanos-io/thanos/pull/8882) Receive: implement multi-tenant writes; greatly improves throughput when using the split tenant label functionality. Enable it with `--receive.multi-tenant-writes` once all Receivers run v0.43.0 or newer, as older versions acknowledge such requests without storing the data. Disable it before rolling back.
 - [#8876](https://github.com/thanos-io/thanos/pull/8876): Query-Frontend: Reuse compatible lower-step query range cache entries by subsampling cached responses.
 - [#9056](https://github.com/thanos-io/thanos/pull/9056): *: Add `http_headers` to the HTTP client config, so Rule can send custom headers to query and Alertmanager endpoints (also available in Sidecar and Receive).
-- [#8234](https://github.com/thanos-io/thanos/pull/8234) ruler: Add flag to configure the queue for pending Alertmanager notifications
+- [#8234](https://github.com/thanos-io/thanos/pull/8234) ruler: Add `--rule-queue-capacity` flag to configure the queue for pending Alertmanager notifications
 - [#9231](https://github.com/thanos-io/thanos/pull/9231) Query, Store: Add read support for native histogram chunks with start timestamp (ST) support (`HISTOGRAM_ST` and `FLOAT_HISTOGRAM_ST`). Upgrade all Queriers (and any other StoreAPI clients) before enabling histogram ST chunk encoding in Prometheus, including via `st-storage`, or uploading blocks with these chunks.
 
 ### Fixed
 
+- [#7092](https://github.com/thanos-io/thanos/pull/7092): Query, Compact: Preserve native histogram counter resets during penalty deduplication, so `rate`/`increase` no longer return wrong results after switching replicas.
+- [#9021](https://github.com/thanos-io/thanos/pull/9021): Query: Apply counter adjustment during deduplication for `xrate` and `xincrease`, which avoids false counter resets when switching replicas.
+- [#9028](https://github.com/thanos-io/thanos/pull/9028): Query: Return the right sample type when a series changes between floats and histograms at the start of the query range.
+- [#9075](https://github.com/thanos-io/thanos/pull/9075): Query: Do not count warnings towards the series limit in the StoreAPI proxy, which returned fewer series than requested.
+- [#9116](https://github.com/thanos-io/thanos/pull/9116): Query: Apply the gRPC retry policy for endpoint groups, which was silently ignored, and re-resolve DNS as soon as a connection is lost. Endpoint groups also skip backends that report not serving ([#9131](https://github.com/thanos-io/thanos/pull/9131)).
+- [#8944](https://github.com/thanos-io/thanos/pull/8944): Receive: Copy exemplar labels out of the request buffer, which was kept in memory for as long as the exemplar was stored.
+- [#8901](https://github.com/thanos-io/thanos/pull/8901): Receive: Fix data race between hashring reloads and in-flight forward requests.
+- [#9219](https://github.com/thanos-io/thanos/pull/9219): Rule: *breaking :warning:* `/api/v1/alerts` now returns alerts under `data.alerts` instead of `data.Alerts`, and `[]` instead of `null` when there are none, matching the Prometheus API.
+- [#9130](https://github.com/thanos-io/thanos/pull/9130): Rule: Fix panic in stateless mode when `write_relabel_configs` uses `action: replace`. *breaking :warning:* The remote write configuration is now validated strictly: unknown fields or an empty `remote_write` list prevent Ruler from starting.
+- [#8995](https://github.com/thanos-io/thanos/pull/8995): Compact: Fix deadlock in the blocks cleaner when it is canceled.
+- [#9005](https://github.com/thanos-io/thanos/pull/9005): Compact: Respect `--block-files-concurrency` when uploading downsampled blocks.
+- [#8926](https://github.com/thanos-io/thanos/pull/8926): Sidecar: Fix response body leak when Prometheus returns an unsupported remote read content type.
+- [#9050](https://github.com/thanos-io/thanos/pull/9050): UI: Return HTTP 500 instead of an empty page when rendering the UI template fails.
+- [#8962](https://github.com/thanos-io/thanos/pull/8962): *: Update `golang.org/x/text` to fix CVE-2026-56852.
 - [#9220](https://github.com/thanos-io/thanos/pull/9220): Rule: Keep `--restore-ignored-label` labels when they are explicitly required by `Select` matchers (such as static labels defined on an alerting rule) during stateless alert `for` state restoration.
 - [#9199](https://github.com/thanos-io/thanos/pull/9199): Rule: Respect `--query.only-prometheus-params` in stateless alert `for` state restoration queries (`NewPromClientsQueryable`).
 - [#9172](https://github.com/thanos-io/thanos/pull/9172): Query: Fix `Seek(t <= 0)` before the first `Next()` on `chunkSeriesIterator`, `lazyChunkSeriesIterator`, and `histogramResetDetector` returning `ValNone` prematurely when the underlying iterator initializes `t=0`.
@@ -51,11 +77,19 @@ We use *breaking :warning:* to mark changes that are not backward compatible (re
 
 ### Changed
 
+- [#9128](https://github.com/thanos-io/thanos/pull/9128): Receive: *breaking :warning:* Remote write requests with a `Content-Type` other than `application/x-protobuf`, with unknown `Content-Type` parameters, or with a `Content-Encoding` other than `snappy` are now rejected with HTTP 415. Requests without these headers are still accepted.
+- [#9201](https://github.com/thanos-io/thanos/pull/9201): *: Update Prometheus from v3.9.1 to a v3.17 development version, and the PromQL engine ([#9169](https://github.com/thanos-io/thanos/pull/9169)). Among others this fixes a TSDB deadlock that could stall Receive during head garbage collection. HTTP clients no longer forward credentials when redirected to a different host, and stateless Ruler no longer exposes the `prometheus_remote_storage_metadata_*` metrics.
+- [#8918](https://github.com/thanos-io/thanos/pull/8918): Rule: Send samples over remote write right after rule evaluation in stateless mode, instead of up to 15 seconds later.
+- [#9047](https://github.com/thanos-io/thanos/pull/9047): Store: Use the matcher cache (`--matcher-cache-size`) for label names and label values requests.
 - [#9208](https://github.com/thanos-io/thanos/pull/9208): Build with Go 1.27.5 to fix Go standard library vulnerabilities, including GO-2026-6859, GO-2026-7037, GO-2026-7038, GO-2026-7039, GO-2026-7049, GO-2026-7051 and GO-2026-7052.
 - [#9156](https://github.com/thanos-io/thanos/pull/9156): Store: Reduce index-header memory by keeping the shortest separating prefix of each sampled postings offset value instead of a copy of the full value.
-- [#6099](https://github.com/thanos-io/thanos/issues/6099): Tracing: drop the noisiest INTERNAL spans (`proxy.series`, `proxy.label_names`, `proxy.label_values`, `bucket_store_block_series`, `send_rules_response`, `send_rule_group_response`) so distributed traces stay usable; gRPC CLIENT/SERVER spans remain.
+- [#6099](https://github.com/thanos-io/thanos/issues/6099): Tracing: drop the noisiest INTERNAL spans (`proxy.series`, `proxy.label_names`, `proxy.label_values`, `bucket_store_block_series`, `bucket_store_block_label_values`, `send_rules_response`, `send_rule_group_response`) so distributed traces stay usable; gRPC CLIENT/SERVER spans remain.
 - [#8907](https://github.com/thanos-io/thanos/pull/8907): UI: Migrate the React app (`pkg/ui/react-app`) from npm to pnpm; contributors now need pnpm 11+ instead of npm to build the Web UI.
 - [#8943](https://github.com/thanos-io/thanos/pull/8943): receive: always intern. *breaking :warning:* `--writer.intern` was removed on Thanos Receive and Receive will fail to start if that command line parameter is provided
+
+## [v0.42.5](https://github.com/thanos-io/thanos/tree/release-0.42) - 2026 10 27
+
+Rebuilt with Go 1.26.10 and updated base image SHAs, including the eMudhra CA fix. No other changes.
 
 ## [v0.42.4](https://github.com/thanos-io/thanos/tree/release-0.42) - 2026 07 30
 
