@@ -311,15 +311,21 @@ type delChunkSeriesIterator struct {
 }
 
 func (p *delChunkSeriesIterator) Next() bool {
-	if !p.next() {
-		return false
+	// Skip chunks emptied by deletion intervals that do not cover the whole chunk.
+	for p.next() {
+		p.curr = p.currChkMeta
+		if p.currDelIter == nil {
+			return true
+		}
+		if p.populateCurr() {
+			return true
+		}
 	}
+	return false
+}
 
-	p.curr = p.currChkMeta
-	if p.currDelIter == nil {
-		return true
-	}
-
+// populateCurr returns false if no samples are left or on error.
+func (p *delChunkSeriesIterator) populateCurr() bool {
 	// Re-encode the chunk if iterator is provided. This means that it has some samples to be deleted or chunk is opened.
 	var newChunk chunkenc.Chunk
 	switch enc := p.currChkMeta.Chunk.Encoding(); enc {
@@ -343,8 +349,11 @@ func (p *delChunkSeriesIterator) Next() bool {
 			return false
 		}
 
-		// Empty chunk, this should not happen, as we assume full deletions being filtered before this iterator.
-		p.err = errors.New("populateWithDelChunkSeriesIterator: unexpected empty chunk found while rewriting chunk")
+		// All samples of the chunk were deleted by intervals that do not cover the whole chunk: skip it.
+		// A source chunk without samples should not happen, so it is still reported as an error.
+		if p.currChkMeta.Chunk.NumSamples() == 0 {
+			p.err = errors.New("populateWithDelChunkSeriesIterator: unexpected empty chunk found while rewriting chunk")
+		}
 		return false
 	}
 
