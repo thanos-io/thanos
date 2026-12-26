@@ -38,6 +38,19 @@ func newThanosCacheKeyGenerator() thanosCacheKeyGenerator {
 
 // GenerateCacheKey generates a cache key based on the Request and interval.
 func (t thanosCacheKeyGenerator) GenerateCacheKey(userID string, r queryrange.Request) string {
+	key := t.generateBaseCacheKey(userID, r)
+	// Separate response modes and avoid reusing legacy metadata cache entries.
+	switch request := r.(type) {
+	case *ThanosLabelsRequest:
+		return fmt.Sprintf("metadata:%t:%s", request.PartialResponse, key)
+	case *ThanosSeriesRequest:
+		return fmt.Sprintf("metadata:%t:%s", request.PartialResponse, key)
+	default:
+		return key
+	}
+}
+
+func (t thanosCacheKeyGenerator) generateBaseCacheKey(userID string, r queryrange.Request) string {
 	if sr, ok := r.(SplitRequest); ok {
 		splitInterval := sr.GetSplitInterval().Milliseconds()
 		currentInterval := r.GetStart() / splitInterval
