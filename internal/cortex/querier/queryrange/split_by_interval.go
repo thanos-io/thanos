@@ -98,18 +98,22 @@ func splitQuery(r Request, interval time.Duration) ([]Request, error) {
 // EvaluateAtModifierFunction parse the query and evaluates the `start()` and `end()` at modifier functions into actual constant timestamps.
 // For example given the start of the query is 10.00, `http_requests_total[1h] @ start()` query will be replaced with `http_requests_total[1h] @ 10.00`
 // If the modifier is already a constant, it will be returned as is.
+// The `range()` function used in duration expressions is replaced with the constant duration between start and end,
+// so that a request split from this query still uses the range of the original query.
 func EvaluateAtModifierFunction(query string, start, end int64) (string, error) {
 	return EvaluateAtModifierFunctionWithParser(nil, query, start, end)
 }
 
-// EvaluateAtModifierFunctionWithParser evaluates `start()` and `end()` at modifier functions using p.
+// EvaluateAtModifierFunctionWithParser evaluates `start()` and `end()` at modifier functions and `range()` duration functions using p.
 func EvaluateAtModifierFunctionWithParser(p parser.Parser, query string, start, end int64) (string, error) {
 	expr, err := extpromql.ParseExprWithParser(p, query)
 	if err != nil {
 		return "", httpgrpc.Errorf(http.StatusBadRequest, `{"status": "error", "error": "%s"}`, err)
 	}
+	querySeconds := float64(end-start) / 1000
 	parser.Inspect(expr, func(n parser.Node, _ []parser.Node) error {
-		if selector, ok := n.(*parser.VectorSelector); ok {
+		switch selector := n.(type) {
+		case *parser.VectorSelector:
 			switch selector.StartOrEnd {
 			case parser.START:
 				selector.Timestamp = &start
@@ -117,8 +121,8 @@ func EvaluateAtModifierFunctionWithParser(p parser.Parser, query string, start, 
 				selector.Timestamp = &end
 			}
 			selector.StartOrEnd = 0
-		}
-		if selector, ok := n.(*parser.SubqueryExpr); ok {
+			evaluateRangeFunction(selector.OriginalOffsetExpr, querySeconds)
+		case *parser.SubqueryExpr:
 			switch selector.StartOrEnd {
 			case parser.START:
 				selector.Timestamp = &start
@@ -126,10 +130,36 @@ func EvaluateAtModifierFunctionWithParser(p parser.Parser, query string, start, 
 				selector.Timestamp = &end
 			}
 			selector.StartOrEnd = 0
+			evaluateRangeFunction(selector.OriginalOffsetExpr, querySeconds)
+			evaluateRangeFunction(selector.RangeExpr, querySeconds)
+			evaluateRangeFunction(selector.StepExpr, querySeconds)
+		case *parser.MatrixSelector:
+			evaluateRangeFunction(selector.RangeExpr, querySeconds)
 		}
 		return nil
 	})
 	return expr.String(), err
+}
+
+// evaluateRangeFunction replaces every `range()` in the duration expression d with the given number of seconds.
+// parser.Inspect does not walk into duration expressions, so they are handled here.
+func evaluateRangeFunction(d *parser.DurationExpr, seconds float64) {
+	if d == nil {
+		return
+	}
+	if d.Op == parser.RANGE {
+		// A unary plus prints as its operand only.
+		d.Op = parser.ADD
+		d.LHS = nil
+		d.RHS = &parser.NumberLiteral{Val: seconds, PosRange: d.PositionRange()}
+		return
+	}
+	if l, ok := d.LHS.(*parser.DurationExpr); ok {
+		evaluateRangeFunction(l, seconds)
+	}
+	if r, ok := d.RHS.(*parser.DurationExpr); ok {
+		evaluateRangeFunction(r, seconds)
+	}
 }
 
 // Round up to the step before the next interval boundary.
