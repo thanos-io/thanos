@@ -242,3 +242,22 @@ func TestLowerStepCacheCandidates(t *testing.T) {
 
 	testutil.Equals(t, []int64(nil), lowerStepCacheCandidates(14*seconds))
 }
+
+func TestSeriesCacheKeyReplicaLabels(t *testing.T) {
+	generator := newThanosCacheKeyGenerator()
+	request := &ThanosSeriesRequest{SplitInterval: time.Hour}
+	defaultKey := generator.GenerateCacheKey("tenant", request)
+
+	request.ReplicaLabels = []string{"replica"}
+	replicaKey := generator.GenerateCacheKey("tenant", request)
+	request.ReplicaLabels = []string{"cluster"}
+	clusterKey := generator.GenerateCacheKey("tenant", request)
+	testutil.Assert(t, defaultKey != replicaKey && replicaKey != clusterKey && defaultKey != clusterKey,
+		"default and distinct replica label overrides must use separate cache entries")
+
+	request.ReplicaLabels = []string{"replica", "cluster"}
+	orderedKey := generator.GenerateCacheKey("tenant", request)
+	testutil.Equals(t, []string{"replica", "cluster"}, request.ReplicaLabels)
+	request.ReplicaLabels = []string{"cluster", "replica"}
+	testutil.Equals(t, orderedKey, generator.GenerateCacheKey("tenant", request))
+}
