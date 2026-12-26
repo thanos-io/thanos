@@ -103,6 +103,12 @@ func NewCacheConfig(logger log.Logger, confContentYaml []byte) (*cortexcache.Con
 		if err := yaml.Unmarshal(backendConfig, &config); err != nil {
 			return nil, err
 		}
+		if config.Validity < 0 {
+			return nil, errors.Errorf("in-memory cache validity must not be negative, got %s", config.Validity)
+		}
+		if config.MaxSizeItems < 0 {
+			return nil, errors.Errorf("in-memory cache max_size_items must not be negative, got %d", config.MaxSizeItems)
+		}
 
 		return &cortexcache.Config{
 			EnableFifoCache: true,
@@ -116,6 +122,12 @@ func NewCacheConfig(logger log.Logger, confContentYaml []byte) (*cortexcache.Con
 		config := defaultMemcachedConfig
 		if err := yaml.UnmarshalStrict(backendConfig, &config); err != nil {
 			return nil, err
+		}
+		if config.Expiration < 0 {
+			return nil, errors.Errorf("memcached cache expiration must not be negative, got %s", config.Expiration)
+		}
+		if config.Memcached.MaxAsyncBufferSize < 0 {
+			return nil, errors.Errorf("memcached max_async_buffer_size must not be negative, got %d", config.Memcached.MaxAsyncBufferSize)
 		}
 		if config.Expiration == 0 {
 			level.Warn(logger).Log("msg", "memcached cache valid time set to 0, so using a default of 24 hours expiration time")
@@ -155,6 +167,12 @@ func NewCacheConfig(logger log.Logger, confContentYaml []byte) (*cortexcache.Con
 		config := DefaultRedisConfig
 		if err := yaml.UnmarshalStrict(backendConfig, &config); err != nil {
 			return nil, err
+		}
+		if config.Redis.MaxSetMultiConcurrency < 0 {
+			return nil, errors.Errorf("redis max_set_multi_concurrency must not be negative, got %d", config.Redis.MaxSetMultiConcurrency)
+		}
+		if config.Redis.SetMultiBatchSize < 0 {
+			return nil, errors.Errorf("redis set_multi_batch_size must not be negative, got %d", config.Redis.SetMultiBatchSize)
 		}
 		if config.Expiration <= 0 {
 			level.Warn(logger).Log("msg", "redis cache valid time set to 0, so using a default of 24 hours expiration time")
