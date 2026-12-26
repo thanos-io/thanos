@@ -22,6 +22,7 @@ type RedisCache struct {
 	redis           *RedisClient
 	logger          log.Logger
 	requestDuration *instr.HistogramCollector
+	skipped         prometheus.Counter
 }
 
 // NewRedisCache creates a new RedisCache
@@ -39,6 +40,12 @@ func NewRedisCache(name string, redisClient *RedisClient, reg prometheus.Registe
 				ConstLabels: prometheus.Labels{"name": name},
 			}, []string{"method", "status_code"}),
 		),
+		skipped: promauto.With(reg).NewCounter(prometheus.CounterOpts{
+			Namespace:   "cortex",
+			Name:        "rediscache_set_skip_total",
+			Help:        "Total number of skipped set operations because the value is larger than the max-item-size.",
+			ConstLabels: prometheus.Labels{"name": name},
+		}),
 	}
 	if err := cache.redis.Ping(context.Background()); err != nil {
 		level.Error(logger).Log("msg", "error connecting to redis", "name", name, "err", err)
@@ -96,6 +103,33 @@ func (c *RedisCache) Fetch(ctx context.Context, keys []string) (found []string, 
 
 // Store stores the key in the cache.
 func (c *RedisCache) Store(ctx context.Context, keys []string, bufs [][]byte) {
+	if c.redis.maxItemSize > 0 && len(keys) == len(bufs) {
+		hasOversized := false
+		for _, buf := range bufs {
+			if len(buf) > c.redis.maxItemSize {
+				hasOversized = true
+				break
+			}
+		}
+		if hasOversized {
+			filteredKeys := make([]string, 0, len(keys))
+			filteredBufs := make([][]byte, 0, len(bufs))
+			for i, buf := range bufs {
+				if len(buf) > c.redis.maxItemSize {
+					c.skipped.Inc()
+					level.Debug(c.logger).Log("msg", "skipped putting item into redis because it exceeds max_item_size", "name", c.name, "key", keys[i], "size", len(buf), "max_item_size", c.redis.maxItemSize)
+					continue
+				}
+				filteredKeys = append(filteredKeys, keys[i])
+				filteredBufs = append(filteredBufs, buf)
+			}
+			if len(filteredKeys) == 0 {
+				return
+			}
+			keys, bufs = filteredKeys, filteredBufs
+		}
+	}
+
 	err := c.redis.MSet(ctx, keys, bufs)
 	if err != nil {
 		level.Error(c.logger).Log("msg", "failed to put to redis", "name", c.name, "err", err)

@@ -4,6 +4,7 @@
 package queryfrontend
 
 import (
+	"math"
 	"strings"
 	"time"
 
@@ -160,6 +161,9 @@ func NewCacheConfig(logger log.Logger, confContentYaml []byte) (*cortexcache.Con
 			level.Warn(logger).Log("msg", "redis cache valid time set to 0, so using a default of 24 hours expiration time")
 			config.Expiration = 24 * time.Hour
 		}
+		if uint64(config.Redis.MaxItemSize) > math.MaxInt {
+			return nil, errors.Errorf("max_item_size %d exceeds maximum supported int value", config.Redis.MaxItemSize)
+		}
 		return &cortexcache.Config{
 			Redis: cortexcache.RedisConfig{
 				Endpoint:           config.Redis.Addr,
@@ -171,6 +175,7 @@ func NewCacheConfig(logger log.Logger, confContentYaml []byte) (*cortexcache.Con
 				Username:           config.Redis.Username,
 				EnableTLS:          config.Redis.TLSEnabled,
 				InsecureSkipVerify: config.Redis.TLSConfig.InsecureSkipVerify,
+				MaxItemSize:        int(config.Redis.MaxItemSize),
 			},
 			Background: cortexcache.BackgroundConfig{
 				WriteBackBuffer:     config.Redis.MaxSetMultiConcurrency * config.Redis.SetMultiBatchSize,

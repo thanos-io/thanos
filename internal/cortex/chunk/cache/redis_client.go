@@ -29,6 +29,7 @@ type RedisConfig struct {
 	Password           flagext.Secret `yaml:"password"`
 	EnableTLS          bool           `yaml:"tls_enabled"`
 	InsecureSkipVerify bool           `yaml:"tls_insecure_skip_verify"`
+	MaxItemSize        int            `yaml:"max_item_size"`
 }
 
 // RegisterFlagsWithPrefix adds the flags required to config this to the given FlagSet
@@ -41,12 +42,14 @@ func (cfg *RedisConfig) RegisterFlagsWithPrefix(prefix, description string, f *f
 	f.Var(&cfg.Password, prefix+"redis.password", description+"Password to use when connecting to redis.")
 	f.BoolVar(&cfg.EnableTLS, prefix+"redis.tls-enabled", false, description+"Enable connecting to redis with TLS.")
 	f.BoolVar(&cfg.InsecureSkipVerify, prefix+"redis.tls-insecure-skip-verify", false, description+"Skip validating server certificate.")
+	f.IntVar(&cfg.MaxItemSize, prefix+"redis.max-item-size", 0, description+"The maximum size of an item stored in redis. Bigger items are not stored. If set to 0, no maximum size is enforced.")
 }
 
 type RedisClient struct {
-	expiration time.Duration
-	timeout    time.Duration
-	rdb        rueidis.Client
+	expiration  time.Duration
+	timeout     time.Duration
+	maxItemSize int
+	rdb         rueidis.Client
 }
 
 // NewRedisClient creates Redis client
@@ -79,9 +82,10 @@ func NewRedisClient(cfg *RedisConfig) (*RedisClient, error) {
 	}
 
 	return &RedisClient{
-		expiration: cfg.Expiration,
-		timeout:    cfg.Timeout,
-		rdb:        client,
+		expiration:  cfg.Expiration,
+		timeout:     cfg.Timeout,
+		maxItemSize: cfg.MaxItemSize,
+		rdb:         client,
 	}, nil
 }
 

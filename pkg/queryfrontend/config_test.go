@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/efficientgo/core/testutil"
+	"github.com/go-kit/log"
+
 	"github.com/thanos-io/thanos/internal/cortex/chunk/cache"
 	"github.com/thanos-io/thanos/internal/cortex/querier/queryrange"
 )
@@ -107,4 +109,47 @@ func TestConfig_Validate(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestNewCacheConfig_RedisMaxItemSize(t *testing.T) {
+	logger := log.NewNopLogger()
+
+	t.Run("default 0", func(t *testing.T) {
+		cfg, err := NewCacheConfig(logger, []byte(`
+type: REDIS
+config:
+  addr: "localhost:6379"
+`))
+		testutil.Ok(t, err)
+		testutil.Equals(t, 0, cfg.Redis.MaxItemSize)
+	})
+
+	t.Run("custom size", func(t *testing.T) {
+		cfg, err := NewCacheConfig(logger, []byte(`
+type: REDIS
+config:
+  addr: "localhost:6379"
+  max_item_size: 1MiB
+`))
+		testutil.Ok(t, err)
+		testutil.Equals(t, 1024*1024, cfg.Redis.MaxItemSize)
+	})
+
+	t.Run("rejects negative or overflow size", func(t *testing.T) {
+		_, err := NewCacheConfig(logger, []byte(`
+type: REDIS
+config:
+  addr: "localhost:6379"
+  max_item_size: -1B
+`))
+		testutil.NotOk(t, err)
+
+		_, err = NewCacheConfig(logger, []byte(`
+type: REDIS
+config:
+  addr: "localhost:6379"
+  max_item_size: 16EiB
+`))
+		testutil.NotOk(t, err)
+	})
 }

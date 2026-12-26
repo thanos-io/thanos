@@ -104,6 +104,10 @@ type RedisClientConfig struct {
 	// SetMultiBatchSize specifies the maximum size per batch for pipeline set.
 	SetMultiBatchSize int `yaml:"set_multi_batch_size"`
 
+	// MaxItemSize specifies the maximum size of an item stored in redis.
+	// Items bigger than MaxItemSize are skipped. If set to 0, no maximum size is enforced.
+	MaxItemSize model.Bytes `yaml:"max_item_size"`
+
 	// TLSEnabled enable tls for redis connection.
 	TLSEnabled bool `yaml:"tls_enabled"`
 
@@ -167,6 +171,7 @@ type RedisClient struct {
 	durationSet      prometheus.Observer
 	durationSetMulti prometheus.Observer
 	durationGetMulti prometheus.Observer
+	skipped          *prometheus.CounterVec
 
 	p *AsyncOperationProcessor
 
@@ -264,11 +269,23 @@ func NewRedisClientWithConfig(logger log.Logger, name string, config RedisClient
 	c.durationSetMulti = duration.WithLabelValues(opSetMulti)
 	c.durationGetMulti = duration.WithLabelValues(opGetMulti)
 
+	c.skipped = promauto.With(reg).NewCounterVec(prometheus.CounterOpts{
+		Name: "thanos_redis_operation_skipped_total",
+		Help: "Total number of operations against redis that have been skipped.",
+	}, []string{"operation", "reason"})
+	c.skipped.WithLabelValues(opSet, reasonMaxItemSize)
+	c.skipped.WithLabelValues(opSetMulti, reasonMaxItemSize)
+
 	return c, nil
 }
 
 // SetAsync implement RemoteCacheClient.
 func (c *RedisClient) SetAsync(key string, value []byte, ttl time.Duration) error {
+	if c.config.MaxItemSize > 0 && uint64(len(value)) > uint64(c.config.MaxItemSize) {
+		c.skipped.WithLabelValues(opSet, reasonMaxItemSize).Inc()
+		level.Debug(c.logger).Log("msg", "skipped setting item into redis because it exceeds max_item_size", "key", key, "size", len(value), "max_item_size", c.config.MaxItemSize)
+		return nil
+	}
 	key = c.addPrefix(key)
 	return c.p.EnqueueAsync(func() {
 		start := time.Now()
@@ -292,11 +309,19 @@ func (c *RedisClient) SetMulti(data map[string][]byte, ttl time.Duration) {
 	sets := make(rueidis.Commands, 0, len(data))
 	ittl := int64(ttl.Seconds())
 	for k, v := range data {
+		if c.config.MaxItemSize > 0 && uint64(len(v)) > uint64(c.config.MaxItemSize) {
+			c.skipped.WithLabelValues(opSetMulti, reasonMaxItemSize).Inc()
+			level.Debug(c.logger).Log("msg", "skipped setting item into redis because it exceeds max_item_size", "key", k, "size", len(v), "max_item_size", c.config.MaxItemSize)
+			continue
+		}
 		sets = append(sets, c.client.B().Setex().Key(c.addPrefix(k)).Seconds(ittl).Value(rueidis.BinaryString(v)).Build())
+	}
+	if len(sets) == 0 {
+		return
 	}
 	for _, resp := range c.client.DoMulti(context.Background(), sets...) {
 		if err := resp.Error(); err != nil {
-			level.Warn(c.logger).Log("msg", "failed to set multi items from redis", "err", err, "items", len(data))
+			level.Warn(c.logger).Log("msg", "failed to set multi items from redis", "err", err, "items", len(sets))
 			return
 		}
 	}

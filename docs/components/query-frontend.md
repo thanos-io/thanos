@@ -129,6 +129,7 @@ config:
   get_multi_batch_size: 100
   max_set_multi_concurrency: 100
   set_multi_batch_size: 100
+  max_item_size: 0
   tls_enabled: false
   tls_config:
     ca_file: ""
@@ -152,6 +153,8 @@ config:
 ```
 
 `expiration` specifies redis cache valid time. If set to 0s, so using a default of 24 hours expiration time.
+
+If a `set` operation is skipped because the item size is larger than `max_item_size`, this event is tracked by a counter metric `cortex_rediscache_set_skip_total`.
 
 Other cache configuration parameters, you can refer to [redis-index-cache](store.md#redis-index-cache).
 
