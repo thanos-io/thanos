@@ -43,7 +43,7 @@ func NewThanosLabelsCodec(partialResponse bool, defaultMetadataTimeRange time.Du
 }
 
 // MergeResponse merges multiple responses into a single Response. It needs to dedup the responses and ensure the order.
-func (c labelsCodec) MergeResponse(_ queryrange.Request, responses ...queryrange.Response) (queryrange.Response, error) {
+func (c labelsCodec) MergeResponse(req queryrange.Request, responses ...queryrange.Response) (queryrange.Response, error) {
 	if len(responses) == 0 {
 		// Empty response for label_names, label_values and series API.
 		return &ThanosLabelsResponse{
@@ -52,9 +52,24 @@ func (c labelsCodec) MergeResponse(_ queryrange.Request, responses ...queryrange
 		}, nil
 	}
 
+	var limit int64
+	if req != nil {
+		switch r := req.(type) {
+		case *ThanosLabelsRequest:
+			limit = r.Limit
+		case *ThanosSeriesRequest:
+			limit = r.Limit
+		}
+	}
+
 	switch responses[0].(type) {
 	case *ThanosLabelsResponse:
 		if len(responses) == 1 {
+			if limit > 0 && int64(len(responses[0].(*ThanosLabelsResponse).Data)) > limit {
+				res := *responses[0].(*ThanosLabelsResponse)
+				res.Data = res.Data[:limit]
+				return &res, nil
+			}
 			return responses[0], nil
 		}
 		set := make(map[string]struct{})
@@ -72,6 +87,9 @@ func (c labelsCodec) MergeResponse(_ queryrange.Request, responses ...queryrange
 		}
 
 		sort.Strings(lbls)
+		if limit > 0 && int64(len(lbls)) > limit {
+			lbls = lbls[:limit]
+		}
 		return &ThanosLabelsResponse{
 			Status: queryrange.StatusSuccess,
 			Data:   lbls,
@@ -91,6 +109,9 @@ func (c labelsCodec) MergeResponse(_ queryrange.Request, responses ...queryrange
 		}
 
 		sort.Sort(seriesData)
+		if limit > 0 && int64(len(seriesData)) > limit {
+			seriesData = seriesData[:limit]
+		}
 		return &ThanosSeriesResponse{
 			Status: queryrange.StatusSuccess,
 			Data:   seriesData,
@@ -135,6 +156,9 @@ func (c labelsCodec) EncodeRequest(ctx context.Context, r queryrange.Request) (*
 			"end":                        []string{encodeTime(thanosReq.End)},
 			queryv1.PartialResponseParam: []string{strconv.FormatBool(thanosReq.PartialResponse)},
 		}
+		if thanosReq.Limit > 0 {
+			params["limit"] = []string{strconv.FormatInt(thanosReq.Limit, 10)}
+		}
 		if len(thanosReq.Matchers) > 0 {
 			params[queryv1.MatcherParam] = matchersToStringSlice(thanosReq.Matchers)
 		}
@@ -176,6 +200,9 @@ func (c labelsCodec) EncodeRequest(ctx context.Context, r queryrange.Request) (*
 			queryv1.DedupParam:           []string{strconv.FormatBool(thanosReq.Dedup)},
 			queryv1.PartialResponseParam: []string{strconv.FormatBool(thanosReq.PartialResponse)},
 			queryv1.ReplicaLabelsParam:   thanosReq.ReplicaLabels,
+		}
+		if thanosReq.Limit > 0 {
+			params["limit"] = []string{strconv.FormatInt(thanosReq.Limit, 10)}
 		}
 		if len(thanosReq.Matchers) > 0 {
 			params[queryv1.MatcherParam] = matchersToStringSlice(thanosReq.Matchers)
@@ -306,6 +333,11 @@ func (c labelsCodec) parseLabelsRequest(r *http.Request, op string, forwardHeade
 		return nil, err
 	}
 
+	result.Limit, err = parseLimitParam(r.FormValue("limit"))
+	if err != nil {
+		return nil, err
+	}
+
 	result.Path = r.URL.Path
 
 	if op == labelValuesOp {
@@ -365,6 +397,11 @@ func (c labelsCodec) parseSeriesRequest(r *http.Request, forwardHeaders []string
 	}
 
 	result.StoreMatchers, err = parseMatchersParam(r.Form, queryv1.StoreMatcherParam)
+	if err != nil {
+		return nil, err
+	}
+
+	result.Limit, err = parseLimitParam(r.FormValue("limit"))
 	if err != nil {
 		return nil, err
 	}

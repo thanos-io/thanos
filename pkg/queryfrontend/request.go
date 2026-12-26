@@ -255,6 +255,7 @@ type ThanosLabelsRequest struct {
 	Start           int64
 	End             int64
 	Label           string
+	Limit           int64
 	Path            string
 	Matchers        [][]*labels.Matcher
 	StoreMatchers   [][]*labels.Matcher
@@ -346,6 +347,7 @@ type ThanosSeriesRequest struct {
 	Path            string
 	Start           int64
 	End             int64
+	Limit           int64
 	Dedup           bool
 	PartialResponse bool
 	ReplicaLabels   []string
