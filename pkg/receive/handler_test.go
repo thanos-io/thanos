@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -2120,6 +2121,95 @@ func TestHandlerEarlyStop(t *testing.T) {
 	err := h.Run()
 	testutil.NotOk(t, err)
 	testutil.Equals(t, "http: Server closed", err.Error())
+}
+
+// synctest.Test controls fake time so t.Parallel() is not used.
+func TestHandlerShutdownWaitsForInFlightRequests(t *testing.T) {
+	const gracePeriod = 5 * time.Second
+
+	for _, tc := range []struct {
+		name        string
+		requestTime time.Duration
+		expErr      bool
+	}{
+		{name: "request finishes", requestTime: 2 * time.Second},
+		{name: "request is cut off", requestTime: 10 * time.Second, expErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				h := NewHandler(nil, &Options{})
+				handlerDone := make(chan struct{})
+				h.router.Get("/slow", func(w http.ResponseWriter, _ *http.Request) {
+					defer close(handlerDone)
+					time.Sleep(tc.requestTime)
+					w.WriteHeader(http.StatusOK)
+				})
+
+				listener := bufconn.Listen(1024)
+				serveErr := make(chan error, 1)
+				go func() { serveErr <- h.httpSrv.Serve(listener) }()
+
+				client := &http.Client{Transport: &http.Transport{
+					DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) { return listener.DialContext(ctx) },
+				}}
+				respErr := make(chan error, 1)
+				go func() {
+					resp, err := client.Get("http://receive/slow")
+					if err == nil {
+						_ = resp.Body.Close()
+						if resp.StatusCode != http.StatusOK {
+							err = errors.New(resp.Status)
+						}
+					}
+					respErr <- err
+				}()
+				synctest.Wait()
+
+				start := time.Now()
+				h.Shutdown(gracePeriod, nil)
+				elapsed := time.Since(start)
+				srvErr, reqErr := <-serveErr, <-respErr
+				<-handlerDone
+				h.Close()
+
+				testutil.Equals(t, http.ErrServerClosed, srvErr)
+				if tc.expErr {
+					testutil.Equals(t, gracePeriod, elapsed)
+					testutil.NotOk(t, reqErr)
+				} else {
+					testutil.Assert(t, elapsed >= tc.requestTime && elapsed < gracePeriod, "shutdown took %v", elapsed)
+					testutil.Ok(t, reqErr)
+				}
+			})
+		})
+	}
+}
+
+// synctest.Test controls fake time so t.Parallel() is not used.
+func TestHandlerRemoteWriteAfterShutdown(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := NewHandler(nil, &Options{
+			ReplicationFactor: 1,
+			ForwardTimeout:    5 * time.Second,
+		})
+		endpoint := Endpoint{Address: "http://localhost:9090"}
+		hashring, err := newSimpleHashring([]Endpoint{endpoint})
+		testutil.Ok(t, err)
+		h.peers = &fakePeersGroup{clients: map[Endpoint]*peerWorker{
+			endpoint: newPeerWorker(nopPeerClient{}, prometheus.NewHistogram(prometheus.HistogramOpts{}), 1, 0),
+		}}
+		t.Cleanup(h.Close)
+		h.Hashring(hashring)
+
+		wreq := &storepb.WriteRequest{Tenant: "test", Timeseries: makeSeriesWithValues(1)}
+		_, err = h.RemoteWrite(t.Context(), wreq)
+		testutil.Ok(t, err)
+
+		h.Shutdown(0, nil)
+		synctest.Wait()
+		_, err = h.RemoteWrite(t.Context(), wreq)
+		testutil.Ok(t, err)
+	})
 }
 
 type hashringSeenTenants struct {

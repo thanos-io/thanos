@@ -60,6 +60,7 @@ import (
 	extpromhttp "github.com/thanos-io/thanos/pkg/extprom/http"
 	"github.com/thanos-io/thanos/pkg/pool"
 	"github.com/thanos-io/thanos/pkg/runutil"
+	httpserver "github.com/thanos-io/thanos/pkg/server/http"
 	"github.com/thanos-io/thanos/pkg/server/http/middleware"
 	"github.com/thanos-io/thanos/pkg/store/labelpb"
 	"github.com/thanos-io/thanos/pkg/store/storepb"
@@ -485,6 +486,12 @@ func (h *Handler) getStats(r *http.Request, statsByLabelName string) ([]api.Tena
 func (h *Handler) Close() {
 	_ = h.peers.Close()
 	runutil.CloseWithLogOnErr(h.logger, h.httpSrv, "receive HTTP server")
+}
+
+// Shutdown waits up to gracePeriod for in-flight requests and then closes the HTTP server.
+// Peers stay open, so writes over gRPC still work. Call Close to close them.
+func (h *Handler) Shutdown(gracePeriod time.Duration, err error) {
+	httpserver.Shutdown(h.logger, h.httpSrv, gracePeriod, err)
 }
 
 // Run serves the HTTP endpoints.
@@ -1984,6 +1991,9 @@ type peerGroup struct {
 }
 
 func (p *peerGroup) Close() error {
+	p.m.Lock()
+	defer p.m.Unlock()
+
 	for _, c := range p.connections {
 		c.wp.Close()
 	}

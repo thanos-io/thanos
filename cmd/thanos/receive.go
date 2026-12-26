@@ -31,6 +31,7 @@ import (
 	"github.com/thanos-io/objstore"
 	"github.com/thanos-io/objstore/client"
 	objstoretracing "github.com/thanos-io/objstore/tracing/opentracing"
+	"go.uber.org/atomic"
 	"google.golang.org/grpc"
 
 	"github.com/thanos-io/thanos/pkg/block"
@@ -325,43 +326,23 @@ func runReceive(
 	// hashringChangedChan signals when TSDB needs to be flushed and updated due to hashring config change.
 	hashringChangedChan := make(chan struct{}, 1)
 
-	if enableIngestion {
-		// uploadC signals when new blocks should be uploaded.
-		uploadC := make(chan struct{}, 1)
-		// uploadDone signals when uploading has finished.
-		uploadDone := make(chan struct{}, 1)
+	// shuttingDown is set when the remote write server starts to drain. From then on
+	// hashring updates are ignored and the receiver is not marked ready again.
+	shuttingDown := atomic.NewBool(false)
 
-		level.Debug(logger).Log("msg", "setting up TSDB")
-		{
-			if err := startTSDBAndUpload(g, logger, reg, dbs, uploadC, hashringChangedChan, upload, uploadDone, statusProber, bkt, receive.HashringAlgorithm(conf.hashringsAlgorithm)); err != nil {
-				return err
-			}
-		}
-	}
-
-	level.Debug(logger).Log("msg", "setting up hashring")
+	// The write servers are added before the TSDB, so that writes are drained before the TSDB is flushed.
+	level.Debug(logger).Log("msg", "setting up receive HTTP handler")
 	{
-		if err := setupHashring(g, logger, reg, conf, hashringChangedChan, webHandler, statusProber, enableIngestion, dbs); err != nil {
-			return err
-		}
-	}
-
-	level.Debug(logger).Log("msg", "setting up HTTP server")
-	{
-		srv := httpserver.New(logger, reg, comp, httpProbe,
-			httpserver.WithListen(*conf.httpBindAddr),
-			httpserver.WithGracePeriod(time.Duration(*conf.httpGracePeriod)),
-			httpserver.WithTLSConfig(*conf.httpTLSConfig),
+		g.Add(
+			func() error {
+				return errors.Wrap(webHandler.Run(), "error starting web server")
+			},
+			func(err error) {
+				shuttingDown.Store(true)
+				statusProber.NotReady(err)
+				webHandler.Shutdown(time.Duration(*conf.httpGracePeriod), err)
+			},
 		)
-		g.Add(func() error {
-			statusProber.Healthy()
-			return srv.ListenAndServe()
-		}, func(err error) {
-			statusProber.NotReady(err)
-			defer statusProber.NotHealthy(err)
-
-			srv.Shutdown(err)
-		})
 	}
 
 	level.Debug(logger).Log("msg", "setting up gRPC server")
@@ -490,23 +471,71 @@ func runReceive(
 			},
 			func(err error) {
 				statusProber.NotReady(err)
-				defer statusProber.NotHealthy(err)
+				defer grpcProbe.NotHealthy(err)
 
 				srv.Shutdown(err)
+				webHandler.Close()
 			},
 		)
 	}
 
-	level.Debug(logger).Log("msg", "setting up receive HTTP handler")
 	{
-		g.Add(
-			func() error {
-				return errors.Wrap(webHandler.Run(), "error starting web server")
-			},
-			func(err error) {
-				webHandler.Close()
-			},
+		capNProtoWriter := receive.NewCapNProtoWriter(logger, dbs, &receive.CapNProtoWriterOptions{
+			TooFarInFutureTimeWindow: int64(time.Duration(*conf.tsdbTooFarInFutureTimeWindow)),
+		})
+		handler := receive.NewCapNProtoHandler(reg, logger, capNProtoWriter, limiter)
+		listener, err := net.Listen("tcp", conf.replicationAddr)
+		if err != nil {
+			return err
+		}
+		server := receive.NewCapNProtoServer(listener, handler, logger)
+		g.Add(func() error {
+			return server.ListenAndServe()
+		}, func(err error) {
+			if err := listener.Close(); err != nil {
+				level.Warn(logger).Log("msg", "Cap'n Proto server did not shut down gracefully", "err", err.Error())
+			}
+			server.Shutdown()
+		})
+	}
+
+	if enableIngestion {
+		// uploadC signals when new blocks should be uploaded.
+		uploadC := make(chan struct{}, 1)
+		// uploadDone signals when uploading has finished.
+		uploadDone := make(chan struct{}, 1)
+
+		level.Debug(logger).Log("msg", "setting up TSDB")
+		{
+			if err := startTSDBAndUpload(g, logger, reg, dbs, uploadC, hashringChangedChan, upload, uploadDone, statusProber, shuttingDown, bkt, receive.HashringAlgorithm(conf.hashringsAlgorithm)); err != nil {
+				return err
+			}
+		}
+	}
+
+	level.Debug(logger).Log("msg", "setting up hashring")
+	{
+		if err := setupHashring(g, logger, reg, conf, hashringChangedChan, webHandler, statusProber, shuttingDown, enableIngestion, dbs); err != nil {
+			return err
+		}
+	}
+
+	level.Debug(logger).Log("msg", "setting up HTTP server")
+	{
+		srv := httpserver.New(logger, reg, comp, httpProbe,
+			httpserver.WithListen(*conf.httpBindAddr),
+			httpserver.WithGracePeriod(time.Duration(*conf.httpGracePeriod)),
+			httpserver.WithTLSConfig(*conf.httpTLSConfig),
 		)
+		g.Add(func() error {
+			statusProber.Healthy()
+			return srv.ListenAndServe()
+		}, func(err error) {
+			statusProber.NotReady(err)
+			defer statusProber.NotHealthy(err)
+
+			srv.Shutdown(err)
+		})
 	}
 
 	if limitsConfig.AreHeadSeriesLimitsConfigured() {
@@ -563,26 +592,6 @@ func runReceive(
 		}
 	}
 
-	{
-		capNProtoWriter := receive.NewCapNProtoWriter(logger, dbs, &receive.CapNProtoWriterOptions{
-			TooFarInFutureTimeWindow: int64(time.Duration(*conf.tsdbTooFarInFutureTimeWindow)),
-		})
-		handler := receive.NewCapNProtoHandler(reg, logger, capNProtoWriter, limiter)
-		listener, err := net.Listen("tcp", conf.replicationAddr)
-		if err != nil {
-			return err
-		}
-		server := receive.NewCapNProtoServer(listener, handler, logger)
-		g.Add(func() error {
-			return server.ListenAndServe()
-		}, func(err error) {
-			server.Shutdown()
-			if err := listener.Close(); err != nil {
-				level.Warn(logger).Log("msg", "Cap'n Proto server did not shut down gracefully", "err", err.Error())
-			}
-		})
-	}
-
 	level.Info(logger).Log("msg", "starting receiver")
 	return nil
 }
@@ -596,6 +605,7 @@ func setupHashring(g *run.Group,
 	hashringChangedChan chan struct{},
 	webHandler *receive.Handler,
 	statusProber prober.Probe,
+	shuttingDown *atomic.Bool,
 	enableIngestion bool,
 	dbs *receive.MultiTSDB,
 ) error {
@@ -664,6 +674,10 @@ func setupHashring(g *run.Group,
 				if !ok {
 					return nil
 				}
+				if shuttingDown.Load() {
+					level.Info(logger).Log("msg", "shutting down, ignoring hashring update")
+					continue
+				}
 
 				if c == nil {
 					webHandler.Hashring(receive.SingleNodeHashring(conf.endpoint))
@@ -684,7 +698,7 @@ func setupHashring(g *run.Group,
 				// If ingestion is enabled, send a signal to TSDB to flush.
 				if enableIngestion {
 					hashringChangedChan <- struct{}{}
-				} else {
+				} else if !shuttingDown.Load() {
 					// If not, just signal we are ready (this is important during first hashring load)
 					statusProber.Ready()
 				}
@@ -710,6 +724,7 @@ func startTSDBAndUpload(g *run.Group,
 	upload bool,
 	uploadDone chan struct{},
 	statusProber prober.Probe,
+	shuttingDown *atomic.Bool,
 	bkt objstore.Bucket,
 	hashringAlgorithm receive.HashringAlgorithm,
 ) error {
@@ -758,6 +773,9 @@ func startTSDBAndUpload(g *run.Group,
 				if !ok {
 					return nil
 				}
+				if shuttingDown.Load() {
+					continue
+				}
 
 				// When using Ketama as the hashring algorithm, there is no need to flush the TSDB head.
 				// If new receivers were added to the hashring, existing receivers will not need to
@@ -785,7 +803,9 @@ func startTSDBAndUpload(g *run.Group,
 						<-uploadDone
 					}
 					dbUpdatesCompleted.Inc()
-					statusProber.Ready()
+					if !shuttingDown.Load() {
+						statusProber.Ready()
+					}
 					level.Info(logger).Log("msg", "storage started, and server is ready to receive requests")
 					dbUpdatesCompleted.Inc()
 				}

@@ -6,6 +6,7 @@ package receive
 import (
 	"context"
 	"net"
+	"sync"
 
 	"capnproto.org/go/capnp/v3"
 	"capnproto.org/go/capnp/v3/rpc"
@@ -21,6 +22,10 @@ type CapNProtoServer struct {
 	listener net.Listener
 	server   writecapnp.Writer
 	logger   log.Logger
+
+	mu     sync.Mutex
+	closed bool
+	conns  map[*rpc.Conn]struct{}
 }
 
 func NewCapNProtoServer(listener net.Listener, handler *CapNProtoHandler, logger log.Logger) *CapNProtoServer {
@@ -28,6 +33,7 @@ func NewCapNProtoServer(listener net.Listener, handler *CapNProtoHandler, logger
 		listener: listener,
 		server:   writecapnp.Writer_ServerToClient(handler),
 		logger:   logger,
+		conns:    make(map[*rpc.Conn]struct{}),
 	}
 }
 
@@ -44,12 +50,48 @@ func (c *CapNProtoServer) ListenAndServe() error {
 				// to the remote endpoint by default.
 				BootstrapClient: capnp.Client(c.server).AddRef(),
 			})
+			if !c.track(rpcConn) {
+				_ = rpcConn.Close()
+				return
+			}
 			<-rpcConn.Done()
+			c.untrack(rpcConn)
 		}()
 	}
 }
 
+func (c *CapNProtoServer) track(conn *rpc.Conn) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed {
+		return false
+	}
+	c.conns[conn] = struct{}{}
+	return true
+}
+
+func (c *CapNProtoServer) untrack(conn *rpc.Conn) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	delete(c.conns, conn)
+}
+
+// Shutdown closes all open connections, so that peers can't write anymore.
+// The listener is not closed here.
 func (c *CapNProtoServer) Shutdown() {
+	c.mu.Lock()
+	c.closed = true
+	conns := make([]*rpc.Conn, 0, len(c.conns))
+	for conn := range c.conns {
+		conns = append(conns, conn)
+	}
+	c.mu.Unlock()
+
+	for _, conn := range conns {
+		if err := conn.Close(); err != nil {
+			level.Debug(c.logger).Log("msg", "closing Cap'n Proto connection failed", "err", err)
+		}
+	}
 	c.server.Release()
 }
 
