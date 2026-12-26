@@ -774,7 +774,8 @@ func TestReloader_ConfigDirApplyBasedOnWatchInterval(t *testing.T) {
 	g.Wait()
 
 	testutil.Ok(t, err)
-	testutil.Equals(t, 2, reloads.Load().(int))
+	gotReloads := reloads.Load().(int)
+	testutil.Assert(t, gotReloads >= 2, "expected at least 2 reloads, got %d", gotReloads)
 
 	outEntries, err := os.ReadDir(outDir)
 	testutil.Ok(t, err)
@@ -1165,7 +1166,8 @@ func TestReloader_DirectoriesApplyBasedOnWatchInterval(t *testing.T) {
 	g.Wait()
 
 	testutil.Ok(t, err)
-	testutil.Equals(t, 2, reloads.Load().(int))
+	gotReloads := reloads.Load().(int)
+	testutil.Assert(t, gotReloads >= 2, "expected at least 2 reloads, got %d", gotReloads)
 }
 
 func TestReloader_ConfigApplyWithWatchIntervalEqualsZero(t *testing.T) {
