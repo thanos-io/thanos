@@ -391,7 +391,7 @@ All the settings are **optional**:
 
 ### Memcached index cache
 
-The `memcached` index cache allows to use [Memcached](https://memcached.org) as cache backend. This cache type is configured using `--index-cache.config-file` to reference the configuration file or `--index-cache.config` to put yaml config directly:
+The `memcached` index cache allows to use [Memcached](https://github.com/memcached/memcached) as cache backend. This cache type is configured using `--index-cache.config-file` to reference the configuration file or `--index-cache.config` to put yaml config directly:
 
 ```yaml mdox-exec="go run scripts/cfggen/main.go --name=cacheutil.MemcachedClientConfig"
 type: MEMCACHED
