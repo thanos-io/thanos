@@ -266,6 +266,9 @@ func NewConcurrentLister(logger log.Logger, bkt objstore.InstrumentedBucketReade
 func (f *ConcurrentLister) GetActiveAndPartialBlockIDs(ctx context.Context, activeBlocks chan<- ActiveBlockFetchData) (partialBlocks map[ulid.ULID]bool, err error) {
 	const concurrency = 64
 
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
 	partialBlocks = make(map[ulid.ULID]bool)
 
 	var (
@@ -316,6 +319,9 @@ func (f *ConcurrentLister) GetActiveAndPartialBlockIDs(ctx context.Context, acti
 		}
 		return nil
 	}); err != nil {
+		cancel()
+		close(metaChan)
+		_ = eg.Wait()
 		return nil, err
 	}
 	close(metaChan)
