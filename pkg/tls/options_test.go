@@ -4,9 +4,20 @@
 package tls
 
 import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
+	"math/big"
+	"os"
+	"path/filepath"
 	"testing"
+	"time"
 
+	"github.com/go-kit/log"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -200,4 +211,66 @@ func TestTlsOptions(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, test.result, minTlsVersion)
 	}
+}
+
+func writeSelfSignedCert(t *testing.T, dir string) (certPath, keyPath string) {
+	t.Helper()
+
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		Subject:      pkix.Name{CommonName: "thanos-test"},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(time.Hour),
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	require.NoError(t, err)
+	keyDER, err := x509.MarshalECPrivateKey(key)
+	require.NoError(t, err)
+
+	certPath = filepath.Join(dir, "cert.pem")
+	keyPath = filepath.Join(dir, "key.pem")
+	require.NoError(t, os.WriteFile(certPath, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o600))
+	require.NoError(t, os.WriteFile(keyPath, pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER}), 0o600))
+	return certPath, keyPath
+}
+
+func TestNewServerConfigInvalidClientCA(t *testing.T) {
+	dir := t.TempDir()
+	certPath, keyPath := writeSelfSignedCert(t, dir)
+
+	caPath := filepath.Join(dir, "ca.pem")
+	require.NoError(t, os.WriteFile(caPath, []byte("this is not a PEM certificate"), 0o600))
+
+	cfg, err := NewServerConfig(log.NewNopLogger(), certPath, keyPath, caPath, "1.2", nil, nil)
+	require.Error(t, err, "a client CA without any valid certificate must not silently disable TLS")
+	require.Nil(t, cfg)
+}
+
+func TestNewClientConfigInvalidCA(t *testing.T) {
+	caPath := filepath.Join(t.TempDir(), "ca.pem")
+	require.NoError(t, os.WriteFile(caPath, []byte("this is not a PEM certificate"), 0o600))
+
+	cfg, err := NewClientConfig(log.NewNopLogger(), "", "", caPath, "", false, "1.2")
+	require.Error(t, err)
+	require.Nil(t, cfg)
+}
+
+// A self-signed certificate is its own CA, so it doubles as a valid CA bundle.
+func TestNewConfigValidCA(t *testing.T) {
+	dir := t.TempDir()
+	certPath, keyPath := writeSelfSignedCert(t, dir)
+
+	srvCfg, err := NewServerConfig(log.NewNopLogger(), certPath, keyPath, certPath, "1.2", nil, nil)
+	require.NoError(t, err)
+	require.NotNil(t, srvCfg)
+	require.Equal(t, tls.RequireAndVerifyClientCert, srvCfg.ClientAuth)
+	require.NotNil(t, srvCfg.ClientCAs)
+
+	clientCfg, err := NewClientConfig(log.NewNopLogger(), "", "", certPath, "", false, "1.2")
+	require.NoError(t, err)
+	require.NotNil(t, clientCfg)
+	require.NotNil(t, clientCfg.RootCAs)
 }
