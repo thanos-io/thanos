@@ -74,7 +74,8 @@ func (g *GRPCAPI) Query(request *querypb.QueryRequest, server querypb.Query_Quer
 	}
 
 	maxResolution := request.MaxResolutionSeconds
-	if request.MaxResolutionSeconds == 0 {
+	allowCoarser := request.ResolutionMode == querypb.ResolutionMode_auto
+	if maxResolution == 0 && request.ResolutionMode == querypb.ResolutionMode_legacy {
 		maxResolution = g.defaultMaxResolution.Milliseconds() / 1000
 	}
 
@@ -97,11 +98,14 @@ func (g *GRPCAPI) Query(request *querypb.QueryRequest, server querypb.Query_Quer
 		false,
 		request.ShardInfo,
 		query.NoopSeriesStatsReporter,
+		allowCoarser,
 	)
 
 	remoteEndpoints := g.remoteEndpointsCreate(
 		replicaLabels,
 		request.EnablePartialResponse,
+		maxResolution*1000,
+		allowCoarser,
 	)
 
 	var qry promql.Query
@@ -197,7 +201,8 @@ func (g *GRPCAPI) QueryRange(request *querypb.QueryRangeRequest, srv querypb.Que
 	}
 
 	maxResolution := request.MaxResolutionSeconds
-	if request.MaxResolutionSeconds == 0 {
+	allowCoarser := request.ResolutionMode == querypb.ResolutionMode_auto
+	if maxResolution == 0 && request.ResolutionMode == querypb.ResolutionMode_legacy {
 		maxResolution = g.defaultMaxResolution.Milliseconds() / 1000
 	}
 
@@ -220,11 +225,14 @@ func (g *GRPCAPI) QueryRange(request *querypb.QueryRangeRequest, srv querypb.Que
 		false,
 		request.ShardInfo,
 		query.NoopSeriesStatsReporter,
+		allowCoarser,
 	)
 
 	remoteEndpoints := g.remoteEndpointsCreate(
 		replicaLabels,
 		request.EnablePartialResponse,
+		maxResolution*1000,
+		allowCoarser,
 	)
 
 	var qry promql.Query

@@ -192,7 +192,7 @@ Max source resolution is max resolution in seconds we want to use for data we qu
 
 Available options:
 
-* `auto` - Select downsample resolution automatically based on the query.
+* `auto` - Prefer a resolution based on the query. For each external label set, Store Gateway first uses blocks at the preferred resolution or finer. Where none cover the requested time, it tries the finest available coarser resolution. For example, a range older than the 5m retention window can still use 1h blocks. This does not change the query step or create samples between stored points.
 * `0` - Only use raw data.
 * `5m` - Use max 5m downsampling.
 * `1h` - Use max 1h downsampling.

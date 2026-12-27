@@ -28,6 +28,13 @@ enum EngineType {
   thanos     = 2;
 }
 
+// Distinguish a caller-selected raw resolution from an omitted proto3 zero.
+enum ResolutionMode {
+  legacy = 0; // Use the server default if max_resolution_seconds is zero.
+  explicit = 1; // Strict upper bound, including zero for raw only.
+  auto = 2; // Prefer the supplied resolution; allow coarser blocks for gaps.
+}
+
 message QueryStats {
   int64 samples_total = 1;
   int64 peak_samples = 2;
@@ -61,6 +68,8 @@ message QueryRequest {
   // response_batch_size controls how many TimeSeries are batched per response message.
   // If set to 0 or 1, each TimeSeries is sent as a separate response (default behavior).
   int64 response_batch_size = 15;
+
+  ResolutionMode resolution_mode = 16;
 
   reserved 9;
 }
@@ -117,6 +126,8 @@ message QueryRangeRequest {
   // response_batch_size controls how many TimeSeries are batched per response message.
   // If set to 0 or 1, each TimeSeries is sent as a separate response (default behavior).
   int64 response_batch_size = 17;
+
+  ResolutionMode resolution_mode = 18;
 
   reserved 11;
 }

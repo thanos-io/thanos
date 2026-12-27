@@ -508,7 +508,6 @@ func runQuery(
 			queryPartitionLabels,
 			queryTimeout,
 			queryDistributedWithOverlappingInterval,
-			enableAutodownsampling,
 		)
 	)
 

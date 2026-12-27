@@ -93,14 +93,16 @@ func (c queryRangeCodec) DecodeRequest(_ context.Context, r *http.Request, forwa
 		return nil, err
 	}
 
-	if r.FormValue(queryv1.MaxSourceResolutionParam) == "auto" {
+	resolution := r.FormValue(queryv1.MaxSourceResolutionParam)
+	if resolution == "auto" {
 		result.AutoDownsampling = true
 		result.MaxSourceResolution = result.Step / 5
 	} else {
-		result.MaxSourceResolution, err = parseDownsamplingParamMillis(r.FormValue(queryv1.MaxSourceResolutionParam))
+		result.MaxSourceResolution, err = parseDownsamplingParamMillis(resolution)
 		if err != nil {
 			return nil, err
 		}
+		result.ExplicitRaw = resolution != "" && result.MaxSourceResolution == 0
 	}
 
 	result.PartialResponse, err = parsePartialResponseParam(r.FormValue(queryv1.PartialResponseParam), c.partialResponse)
@@ -176,9 +178,7 @@ func (c queryRangeCodec) EncodeRequest(ctx context.Context, r queryrange.Request
 
 	if thanosReq.AutoDownsampling {
 		params[queryv1.MaxSourceResolutionParam] = []string{"auto"}
-	} else if thanosReq.MaxSourceResolution != 0 {
-		// Add this param only if it is set. Set to 0 will impact
-		// auto-downsampling in the querier.
+	} else if thanosReq.ExplicitRaw || thanosReq.MaxSourceResolution != 0 {
 		params[queryv1.MaxSourceResolutionParam] = []string{encodeDurationMillis(thanosReq.MaxSourceResolution)}
 	}
 
