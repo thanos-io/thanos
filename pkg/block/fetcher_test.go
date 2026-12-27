@@ -1610,3 +1610,22 @@ func TestFilterMigratedBlocksByDayCoverage(t *testing.T) {
 }
 
 var mp easyproto.MarshalerPool
+
+func TestReadMigratedBlocksFromParquetMetadataMalformedField(t *testing.T) {
+	ctx := context.Background()
+	bkt := objstore.NewInMemBucket()
+
+	filter := &IgnoreParquetConvertedBlocksFilter{
+		bkt:         objstore.WithNoopInstr(bkt),
+		concurrency: 1,
+		logger:      log.NewNopLogger(),
+	}
+
+	// Field 6 (convertedFromBLIDs) is expected to be a string, but here it is
+	// encoded as a varint, so it cannot be read as one.
+	testutil.Ok(t, bkt.Upload(ctx, "bad/meta.pb", bytes.NewBuffer([]byte{0x30, 0x01})))
+
+	blocks, err := filter.readMigratedBlocksFromParquetMetadata(ctx, "bad/meta.pb")
+	testutil.NotOk(t, err)
+	testutil.Equals(t, 0, len(blocks))
+}

@@ -14,6 +14,8 @@ We use *breaking :warning:* to mark changes that are not backward compatible (re
 
 ### Fixed
 
+- [#9271](https://github.com/thanos-io/thanos/pull/9271): Sidecar: Return an error when Prometheus does not expose `prometheus_tsdb_lowest_timestamp_seconds`, instead of silently advertising a min time of 0. Store: Return an error when the converted blocks field of a Parquet metadata file cannot be read, instead of ignoring the file.
+
 ### Changed
 
 ## [v0.43.0-rc.0](https://github.com/thanos-io/thanos/tree/release-0.43) - 2026 12 26 (in progress)
