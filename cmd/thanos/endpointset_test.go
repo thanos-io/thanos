@@ -143,3 +143,10 @@ func TestHasExplicitCompressionIndependentOfTLS(t *testing.T) {
 	testutil.Equals(t, true, cfg.hasExplicitCompression())
 	testutil.Equals(t, "snappy", resolveCompression(cfg.Compression, "none"))
 }
+
+func TestEffectiveCompression(t *testing.T) {
+	testutil.Equals(t, "snappy", effectiveCompression("none", clientConfig{Compression: "snappy"}))
+	// Without a config override (including after a reload removes it), the flag value applies.
+	testutil.Equals(t, "gzip", effectiveCompression("gzip", clientConfig{}))
+	testutil.Equals(t, "none", effectiveCompression("none", clientConfig{}))
+}

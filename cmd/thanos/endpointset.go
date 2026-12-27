@@ -99,6 +99,17 @@ func (cfg *clientConfig) hasExplicitCompression() bool {
 	return cfg.Compression != ""
 }
 
+// effectiveCompression returns the default compression for an endpoint set:
+// the config file's default_client_config.compression when set, otherwise the
+// flag value. It does not mutate the flag value, so removing the field on a
+// config reload falls back to the flag again.
+func effectiveCompression(flagDefault string, cfg clientConfig) string {
+	if cfg.hasExplicitCompression() {
+		return cfg.Compression
+	}
+	return flagDefault
+}
+
 // resolveCompression returns the compression to use for an endpoint: the
 // endpoint's own value when set, otherwise the default/global value.
 func resolveCompression(endpoint, global string) string {
@@ -491,10 +502,8 @@ func setupEndpointSet(
 			globalTLSConfig = &endpointConfig.DefaultClientConfig.TLSConfig
 		}
 		// default_client_config.compression replaces the deprecated --grpc-compression
-		// flag when set (empty means keep the flag / existing globalCompression).
-		if endpointConfig.DefaultClientConfig.hasExplicitCompression() {
-			globalCompression = endpointConfig.DefaultClientConfig.Compression
-		}
+		// flag when set; an empty value falls back to the flag on every reload.
+		compressionDefault := effectiveCompression(globalCompression, endpointConfig.DefaultClientConfig)
 		specs := make([]*query.GRPCEndpointSpec, 0)
 		// groups and non dynamic endpoints
 		for _, ecfg := range endpointConfig.Endpoints {
@@ -554,7 +563,7 @@ func setupEndpointSet(
 
 			// Compression is independent of TLS: a bare client_config.compression
 			// must apply even when UseGlobalTLSOpts is still true (#9211).
-			compression := resolveCompression(ecfg.ClientConfig.Compression, globalCompression)
+			compression := resolveCompression(ecfg.ClientConfig.Compression, compressionDefault)
 			if compression != "none" {
 				endpointDialOpts = append(endpointDialOpts, grpc.WithDefaultCallOptions(grpc.UseCompressor(compression)))
 			}
@@ -568,8 +577,8 @@ func setupEndpointSet(
 		// dynamic endpoints
 		for _, addr := range dnsEndpointProvider.Addresses() {
 			dynamicDialOpts := append(dialOpts, globalTLSOpt)
-			if globalCompression != "none" {
-				dynamicDialOpts = append(dynamicDialOpts, grpc.WithDefaultCallOptions(grpc.UseCompressor(globalCompression)))
+			if compressionDefault != "none" {
+				dynamicDialOpts = append(dynamicDialOpts, grpc.WithDefaultCallOptions(grpc.UseCompressor(compressionDefault)))
 			}
 			specs = append(specs, query.NewGRPCEndpointSpec(addr, false, dynamicDialOpts...))
 		}
