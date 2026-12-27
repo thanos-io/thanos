@@ -73,6 +73,68 @@ func TestConfig_Validate(t *testing.T) {
 			err: "min query split interval should be greater than 0 when query split threshold is enabled",
 		},
 		{
+			name: "negative labels default time range",
+			config: Config{
+				DownstreamURL: "localhost:8080",
+				LabelsConfig: LabelsConfig{
+					DefaultTimeRange: -day,
+				},
+			},
+			err: "labels.default-time-range should be greater than 0",
+		},
+		{
+			name: "negative query range max retries",
+			config: Config{
+				DownstreamURL: "localhost:8080",
+				QueryRangeConfig: QueryRangeConfig{
+					MaxRetries: -1,
+				},
+				LabelsConfig: LabelsConfig{
+					DefaultTimeRange: day,
+				},
+			},
+			err: "query-range.max-retries-per-request should not be negative",
+		},
+		{
+			name: "negative instant query max retries",
+			config: Config{
+				DownstreamURL: "localhost:8080",
+				QueryInstantConfig: QueryInstantConfig{
+					MaxRetries: -1,
+				},
+				LabelsConfig: LabelsConfig{
+					DefaultTimeRange: day,
+				},
+			},
+			err: "query.max-retries-per-request should not be negative",
+		},
+		{
+			name: "negative labels max retries",
+			config: Config{
+				DownstreamURL: "localhost:8080",
+				LabelsConfig: LabelsConfig{
+					DefaultTimeRange: day,
+					MaxRetries:       -1,
+				},
+			},
+			err: "labels.max-retries-per-request should not be negative",
+		},
+		{
+			name: "min query split interval greater than max",
+			config: Config{
+				DownstreamURL: "localhost:8080",
+				QueryRangeConfig: QueryRangeConfig{
+					HorizontalShards:      10,
+					MinQuerySplitInterval: day,
+					MaxQuerySplitInterval: time.Hour,
+				},
+				LabelsConfig: LabelsConfig{
+					DefaultTimeRange: day,
+				},
+			},
+			err: "min query split interval should not be greater than max query split interval",
+		},
+		{
 			name: "valid config with caching",
 			config: Config{
 				DownstreamURL: "localhost:8080",

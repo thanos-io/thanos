@@ -293,8 +293,20 @@ func (cfg *Config) Validate() error {
 		}
 	}
 
-	if cfg.DefaultTimeRange == 0 {
-		return errors.New("labels.default-time-range cannot be set to 0")
+	if cfg.DefaultTimeRange <= 0 {
+		return errors.New("labels.default-time-range should be greater than 0")
+	}
+
+	if cfg.QueryRangeConfig.MaxRetries < 0 {
+		return errors.New("query-range.max-retries-per-request should not be negative")
+	}
+
+	if cfg.QueryInstantConfig.MaxRetries < 0 {
+		return errors.New("query.max-retries-per-request should not be negative")
+	}
+
+	if cfg.LabelsConfig.MaxRetries < 0 {
+		return errors.New("labels.max-retries-per-request should not be negative")
 	}
 
 	if cfg.DownstreamURL == "" {
@@ -315,6 +327,10 @@ func (cfg *Config) validateDynamicSplitParams() error {
 
 	if cfg.MinQuerySplitInterval <= 0 {
 		return errors.New("min query split interval should be greater than 0 when query split threshold is enabled")
+	}
+
+	if cfg.MinQuerySplitInterval > cfg.MaxQuerySplitInterval {
+		return errors.New("min query split interval should not be greater than max query split interval")
 	}
 	return nil
 }
