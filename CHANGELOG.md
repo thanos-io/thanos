@@ -12,6 +12,8 @@ We use *breaking :warning:* to mark changes that are not backward compatible (re
 
 ### Added
 
+- [#9117](https://github.com/thanos-io/thanos/pull/9117) Query: Add `http_sd_configs` to the endpoint config file to discover endpoints with Prometheus HTTP service discovery.
+
 ### Fixed
 
 ### Changed
