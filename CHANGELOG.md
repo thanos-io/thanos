@@ -14,6 +14,8 @@ We use *breaking :warning:* to mark changes that are not backward compatible (re
 
 ### Fixed
 
+- [#9267](https://github.com/thanos-io/thanos/pull/9267) Query-Frontend: Reject a non-positive `--labels.default-time-range`, negative `--*.max-retries-per-request` values and a dynamic query split min interval greater than the max interval at startup instead of silently misbehaving.
+
 ### Changed
 
 ## [v0.43.0-rc.0](https://github.com/thanos-io/thanos/tree/release-0.43) - 2026 12 26 (in progress)
