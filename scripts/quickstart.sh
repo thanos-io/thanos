@@ -2,6 +2,7 @@
 #
 # Starts three Prometheus servers scraping themselves and sidecars or receivers for each.
 # Two query nodes are started and all are clustered together.
+# A query-frontend with an in-memory results cache is started in front of them.
 
 trap 'kill 0' SIGTERM
 
@@ -144,6 +145,11 @@ for i in $(seq 0 2); do
 		  - targets:
 		    - "localhost:10904"
 		    - "localhost:10914"
+		- job_name: thanos-query-frontend
+		  scrape_interval: 5s
+		  static_configs:
+		  - targets:
+		    - "localhost:10915"
 	EOF
 
   cp data/rules.yml data/prom${i}/rules.yml
@@ -324,6 +330,40 @@ for i in $(seq 0 1); do
     --query.replica-label receive_replica \
     ${STORES} &
 done
+
+sleep 0.5
+
+# Start the query-frontend with an in-memory results cache in front of the first
+# query node. Point Grafana or the UI at http://localhost:10915 to get split and
+# cached range queries.
+QUERY_FRONTEND_CACHE_CONFIG=$(
+  cat <<-EOF
+		type: IN-MEMORY
+		config:
+		  max_size: 128MB
+		  validity: 5m
+	EOF
+)
+
+QUERY_FRONTEND_JAEGER_CONFIG=$(
+  cat <<-EOF
+		type: JAEGER
+		config:
+		  service_name: thanos-query-frontend
+		  sampler_type: ratelimiting
+		  sampler_param: 2
+	EOF
+)
+
+${THANOS_EXECUTABLE} query-frontend \
+  --debug.name query-frontend \
+  --log.level debug \
+  --http-address 0.0.0.0:10915 \
+  --http-grace-period 1s \
+  --query-frontend.downstream-url "http://127.0.0.1:10904" \
+  --query-range.split-interval 24h \
+  --query-range.response-cache-config="${QUERY_FRONTEND_CACHE_CONFIG}" \
+  --tracing.config="${QUERY_FRONTEND_JAEGER_CONFIG}" &
 
 sleep 0.5
 
