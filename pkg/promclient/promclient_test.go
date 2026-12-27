@@ -65,3 +65,41 @@ func TestExternalLabels(t *testing.T) {
 		})
 	}
 }
+
+func TestLowestTimestamp(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		response string
+		err      bool
+		expected int64
+	}{
+		{
+			name:     "metric present",
+			response: "# TYPE prometheus_tsdb_lowest_timestamp_seconds gauge\nprometheus_tsdb_lowest_timestamp_seconds 1.5e+09\n",
+			expected: 1500000000000,
+		},
+		{
+			name:     "metric missing",
+			response: "# TYPE some_other_metric gauge\nsome_other_metric 1\n",
+			err:      true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = w.Write([]byte(tc.response))
+			}))
+			defer ts.Close()
+
+			u, err := url.Parse(ts.URL)
+			testutil.Ok(t, err)
+
+			mint, err := NewDefaultClient().LowestTimestamp(context.Background(), u)
+			if tc.err {
+				testutil.NotOk(t, err)
+				return
+			}
+			testutil.Ok(t, err)
+			testutil.Equals(t, tc.expected, mint)
+		})
+	}
+}

@@ -1247,7 +1247,7 @@ func (f *IgnoreParquetConvertedBlocksFilter) readMigratedBlocksFromParquetMetada
 		case 6:
 			u, ok := fc.String()
 			if !ok {
-				return nil, errors.Wrapf(err, "read convertedFromBLIDs field from parquet metadata file: %v", path)
+				return nil, errors.Errorf("read convertedFromBLIDs field from parquet metadata file: %v", path)
 			}
 			id, err := ulid.Parse(u)
 			if err != nil {
