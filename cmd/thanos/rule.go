@@ -6,6 +6,7 @@ package main
 import (
 	"bytes"
 	"context"
+	cryptotls "crypto/tls"
 	"encoding/json"
 	"fmt"
 	"math/rand"
@@ -776,13 +777,11 @@ func runRule(
 		return errors.Wrap(err, "setup gRPC server")
 	}
 
-	options := []grpcserver.Option{
+	options := ruleGRPCServerOptions(
+		conf.grpc,
+		tlsCfg,
 		grpcserver.WithServer(thanosrules.RegisterRulesServer(ruleMgr)),
-		grpcserver.WithListen(conf.grpc.bindAddress),
-		grpcserver.WithGracePeriod(conf.grpc.gracePeriod),
-		grpcserver.WithGracePeriod(conf.grpc.maxConnectionAge),
-		grpcserver.WithTLSConfig(tlsCfg),
-	}
+	)
 	infoOptions := []info.ServerOptionFunc{info.WithRulesInfoFunc()}
 	if tsdbDB != nil {
 		tsdbStore := store.NewTSDBStore(logger, tsdbDB, component.Rule, conf.lset)
@@ -962,6 +961,15 @@ func runRule(
 
 	level.Info(logger).Log("msg", "starting rule node")
 	return nil
+}
+
+func ruleGRPCServerOptions(conf grpcConfig, tlsCfg *cryptotls.Config, extra ...grpcserver.Option) []grpcserver.Option {
+	return append([]grpcserver.Option{
+		grpcserver.WithListen(conf.bindAddress),
+		grpcserver.WithGracePeriod(conf.gracePeriod),
+		grpcserver.WithMaxConnAge(conf.maxConnectionAge),
+		grpcserver.WithTLSConfig(tlsCfg),
+	}, extra...)
 }
 
 func removeLockfileIfAny(logger log.Logger, dataDir string) error {

@@ -4,17 +4,21 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/efficientgo/core/testutil"
 	"github.com/go-kit/log"
 	"github.com/golang/snappy"
+	"github.com/opentracing/opentracing-go"
 	"github.com/prometheus/client_golang/exp/api/remote"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/common/model"
@@ -24,8 +28,16 @@ import (
 	"github.com/prometheus/prometheus/storage"
 	"github.com/prometheus/prometheus/tsdb/agent"
 	"github.com/prometheus/prometheus/util/annotations"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/backoff"
+	"google.golang.org/grpc/connectivity"
+	"google.golang.org/grpc/credentials/insecure"
+	healthpb "google.golang.org/grpc/health/grpc_health_v1"
 
+	"github.com/thanos-io/thanos/pkg/component"
 	"github.com/thanos-io/thanos/pkg/extpromql"
+	"github.com/thanos-io/thanos/pkg/prober"
+	grpcserver "github.com/thanos-io/thanos/pkg/server/grpc"
 )
 
 func Test_parseFlagLabels(t *testing.T) {
@@ -569,4 +581,111 @@ func TestOpenStatelessRuleStorage_RemoteWriteV2StatelessST(t *testing.T) {
 	testutil.Assert(t, len(req.Timeseries[0].Samples) > 0, "expected at least one sample")
 	testutil.Equals(t, st, req.Timeseries[0].Samples[0].StartTimestamp)
 	testutil.Equals(t, 7.0, req.Timeseries[0].Samples[0].Value)
+}
+
+func startTestRuleGRPCServer(t *testing.T, conf grpcConfig) (*grpc.ClientConn, func()) {
+	t.Helper()
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	testutil.Ok(t, err)
+	addr := ln.Addr().String()
+	testutil.Ok(t, ln.Close())
+	conf.bindAddress = addr
+
+	probe := prober.NewGRPC()
+	probe.Healthy()
+	probe.Ready()
+
+	srv := grpcserver.New(
+		log.NewNopLogger(),
+		prometheus.NewRegistry(),
+		opentracing.NoopTracer{},
+		nil,
+		nil,
+		component.Rule,
+		probe,
+		ruleGRPCServerOptions(conf, nil)...,
+	)
+
+	serveDone := make(chan struct{})
+	var shutdownOnce sync.Once
+	shutdown := func() {
+		shutdownOnce.Do(func() {
+			srv.Shutdown(nil)
+			<-serveDone
+		})
+	}
+
+	go func() {
+		defer close(serveDone)
+		_ = srv.ListenAndServe()
+	}()
+	t.Cleanup(shutdown)
+
+	conn, err := grpc.NewClient(
+		addr,
+		grpc.WithTransportCredentials(insecure.NewCredentials()),
+		grpc.WithConnectParams(grpc.ConnectParams{
+			Backoff: backoff.Config{
+				BaseDelay:  10 * time.Millisecond,
+				Multiplier: 1.5,
+				MaxDelay:   50 * time.Millisecond,
+			},
+		}),
+	)
+	testutil.Ok(t, err)
+	t.Cleanup(func() {
+		_ = conn.Close()
+	})
+
+	healthClient := healthpb.NewHealthClient(conn)
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		checkCtx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+		resp, err := healthClient.Check(checkCtx, &healthpb.HealthCheckRequest{})
+		cancel()
+		if err == nil && resp.GetStatus() == healthpb.HealthCheckResponse_SERVING {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for rule gRPC test server on %s: %v", addr, err)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	return conn, shutdown
+}
+
+func TestRuleGRPCServerOptions(t *testing.T) {
+	t.Run("gracePeriod is not overwritten by maxConnectionAge", func(t *testing.T) {
+		conn, shutdown := startTestRuleGRPCServer(t, grpcConfig{
+			gracePeriod:      50 * time.Millisecond,
+			maxConnectionAge: 10 * time.Second,
+		})
+
+		watchCtx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		stream, err := healthpb.NewHealthClient(conn).Watch(watchCtx, &healthpb.HealthCheckRequest{})
+		testutil.Ok(t, err)
+		resp, err := stream.Recv()
+		testutil.Ok(t, err)
+		testutil.Equals(t, healthpb.HealthCheckResponse_SERVING, resp.GetStatus())
+
+		start := time.Now()
+		shutdown()
+		elapsed := time.Since(start)
+		testutil.Assert(t, elapsed < 2*time.Second, "expected shutdown to respect gracePeriod (50ms), not maxConnectionAge (10s); took %v", elapsed)
+	})
+
+	t.Run("maxConnectionAge is applied", func(t *testing.T) {
+		conn, _ := startTestRuleGRPCServer(t, grpcConfig{
+			gracePeriod:      5 * time.Second,
+			maxConnectionAge: 100 * time.Millisecond,
+		})
+
+		waitCtx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+		defer cancel()
+		changed := conn.WaitForStateChange(waitCtx, connectivity.Ready)
+		testutil.Assert(t, changed, "expected idle connection to leave Ready state when maxConnectionAge (100ms) elapses")
+	})
 }
