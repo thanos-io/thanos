@@ -151,31 +151,19 @@ func (a byFirstTime) Len() int           { return len(a) }
 func (a byFirstTime) Swap(i, j int)      { a[i], a[j] = a[j], a[i] }
 func (a byFirstTime) Less(i, j int) bool { return a[i].minTime() < a[j].minTime() }
 
+// minTime returns the earliest timestamp across all series, or -1 if there are no samples.
+// Series can start at different times, so looking at the first one is not enough.
 func (resp *PrometheusResponse) minTime() int64 {
-	result := resp.Data.Result
-	if len(result) == 0 {
-		return -1
+	minTs := int64(-1)
+	for _, stream := range resp.Data.Result {
+		if len(stream.Samples) > 0 && (minTs == -1 || stream.Samples[0].TimestampMs < minTs) {
+			minTs = stream.Samples[0].TimestampMs
+		}
+		if len(stream.Histograms) > 0 && (minTs == -1 || stream.Histograms[0].Timestamp < minTs) {
+			minTs = stream.Histograms[0].Timestamp
+		}
 	}
-	if len(result[0].Samples) == 0 && len(result[0].Histograms) == 0 {
-		return -1
-	}
-
-	if len(result[0].Samples) == 0 {
-		return result[0].Histograms[0].Timestamp
-	}
-
-	if len(result[0].Histograms) == 0 {
-		return result[0].Samples[0].TimestampMs
-	}
-
-	return minInt64(result[0].Samples[0].TimestampMs, result[0].Histograms[0].Timestamp)
-}
-
-func minInt64(a, b int64) int64 {
-	if a < b {
-		return a
-	}
-	return b
+	return minTs
 }
 
 func (resp *PrometheusResponse) GetStats() *PrometheusResponseStats {

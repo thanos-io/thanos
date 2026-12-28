@@ -517,6 +517,38 @@ func TestMergeAPIResponses(t *testing.T) {
 			},
 		},
 		{
+			name: "Merging of an earlier response given last, whose first series starts at the overlap.",
+			input: []Response{
+				mustParse(t, `{"status":"success","data":{"resultType":"matrix","result":[{"metric":{"a":"1"},"values":[[3,"3"],[4,"4"]]},{"metric":{"a":"2"},"values":[[3,"3"],[4,"4"]]}]}}`),
+				mustParse(t, `{"status":"success","data":{"resultType":"matrix","result":[{"metric":{"a":"1"},"values":[[3,"3"]]},{"metric":{"a":"2"},"values":[[1,"1"],[2,"2"],[3,"3"]]}]}}`),
+			},
+			expected: &PrometheusResponse{
+				Status: StatusSuccess,
+				Data: PrometheusData{
+					ResultType: matrix,
+					Analysis:   &Analysis{},
+					Result: []SampleStream{
+						{
+							Labels: []cortexpb.LabelAdapter{{Name: "a", Value: "1"}},
+							Samples: []cortexpb.Sample{
+								{Value: 3, TimestampMs: 3000},
+								{Value: 4, TimestampMs: 4000},
+							},
+						},
+						{
+							Labels: []cortexpb.LabelAdapter{{Name: "a", Value: "2"}},
+							Samples: []cortexpb.Sample{
+								{Value: 1, TimestampMs: 1000},
+								{Value: 2, TimestampMs: 2000},
+								{Value: 3, TimestampMs: 3000},
+								{Value: 4, TimestampMs: 4000},
+							},
+						},
+					},
+				},
+			},
+		},
+		{
 			name: "Merging of samples where there is complete overlap.",
 			input: []Response{
 				mustParse(t, `{"status":"success","data":{"resultType":"matrix","result":[{"metric":{"a":"b","c":"d"},"values":[[2,"2"],[3,"3"]]}]}}`),
