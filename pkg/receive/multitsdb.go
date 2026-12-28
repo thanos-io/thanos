@@ -1112,7 +1112,8 @@ func (t *MultiTSDB) SetHashringConfig(cfg []HashringConfig) error {
 }
 
 // ErrNotReady is returned if the underlying storage is not ready yet.
-var ErrNotReady = errors.New("TSDB not ready")
+// It is the same error as in Prometheus, so that writers recognize it as retryable.
+var ErrNotReady = tsdb.ErrNotReady
 
 // ReadyStorage implements the Storage interface while allowing to set the actual
 // storage at a later point in time.

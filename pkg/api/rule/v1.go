@@ -58,7 +58,13 @@ func (rapi *RuleAPI) Register(r *route.Router, tracer opentracing.Tracer, logger
 	instr := api.GetInstr(tracer, logger, ins, logMiddleware, rapi.disableCORS)
 
 	r.Get("/alerts", instr("alerts", func(r *http.Request) (any, []error, *api.ApiError, func()) {
-		return struct{ Alerts []*rulespb.AlertInstance }{Alerts: rapi.alerts.Active()}, nil, nil, func() {}
+		alerts := rapi.alerts.Active()
+		if alerts == nil {
+			alerts = []*rulespb.AlertInstance{}
+		}
+		return struct {
+			Alerts []*rulespb.AlertInstance `json:"alerts"`
+		}{Alerts: alerts}, nil, nil, func() {}
 	}))
 	r.Get("/rules", instr("rules", qapi.NewRulesHandler(rapi.ruleGroups, false)))
 }
