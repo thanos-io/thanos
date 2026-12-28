@@ -42,6 +42,9 @@ type Reader interface {
 	// then empty string is returned and no error.
 	LabelValues(name string) ([]string, error)
 
+	// LabelValuesMatching returns, in sorted order, the values of the given label name for which match returns true.
+	LabelValuesMatching(ctx context.Context, name string, match func(string) bool) ([]string, error)
+
 	// LabelNames returns all label names in sorted order.
 	LabelNames() ([]string, error)
 }

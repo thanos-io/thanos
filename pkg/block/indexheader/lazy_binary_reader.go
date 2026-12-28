@@ -215,6 +215,19 @@ func (r *LazyBinaryReader) LabelValues(name string) ([]string, error) {
 	return r.reader.LabelValues(name)
 }
 
+// LabelValuesMatching implements Reader.
+func (r *LazyBinaryReader) LabelValuesMatching(ctx context.Context, name string, match func(string) bool) ([]string, error) {
+	r.readerMx.RLock()
+	defer r.readerMx.RUnlock()
+
+	if err := r.load(); err != nil {
+		return nil, err
+	}
+
+	r.usedAt.Store(time.Now().UnixNano())
+	return r.reader.LabelValuesMatching(ctx, name, match)
+}
+
 // LabelNames implements Reader.
 func (r *LazyBinaryReader) LabelNames() ([]string, error) {
 	r.readerMx.RLock()
