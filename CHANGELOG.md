@@ -16,7 +16,7 @@ We use *breaking :warning:* to mark changes that are not backward compatible (re
 
 ### Changed
 
-- [#XXXX](https://github.com/thanos-io/thanos/pull/XXXX): Store: Match regex matchers while reading label values from the index-header instead of loading all values of the label first. This reduces CPU and allocations of regex matchers on high-cardinality labels.
+- [#9275](https://github.com/thanos-io/thanos/pull/9275): Store: Match regex matchers while reading label values from the index-header instead of loading all values of the label first. This reduces CPU and allocations of regex matchers on high-cardinality labels.
 
 ## [v0.43.0-rc.0](https://github.com/thanos-io/thanos/tree/release-0.43) - 2026 12 26 (in progress)
 
