@@ -403,6 +403,19 @@ func registerQuery(app *extkingpin.App) {
 	})
 }
 
+// validateQueryConcurrency rejects negative concurrency limits. Zero keeps
+// the gate's existing "no limit" behavior, but a negative value is almost
+// certainly a typo and would silently disable the limit as well.
+func validateQueryConcurrency(maxConcurrentQueries, maxConcurrentSelects int) error {
+	if maxConcurrentQueries < 0 {
+		return errors.Errorf("--query.max-concurrent must not be negative, got %d", maxConcurrentQueries)
+	}
+	if maxConcurrentSelects < 0 {
+		return errors.Errorf("--query.max-concurrent-select must not be negative, got %d", maxConcurrentSelects)
+	}
+	return nil
+}
+
 // runQuery starts a server that exposes PromQL Query API. It is responsible for querying configured
 // store nodes, merging and deduplicating the data to satisfy user query.
 func runQuery(
@@ -467,6 +480,10 @@ func runQuery(
 	lazyRetrievalMaxBufferedResponses int,
 	seriesResponseBatchSize int,
 ) error {
+	if err := validateQueryConcurrency(maxConcurrentQueries, maxConcurrentSelects); err != nil {
+		return err
+	}
+
 	comp := component.Query
 	if alertQueryURL == "" {
 		lastColon := strings.LastIndex(httpBindAddr, ":")
