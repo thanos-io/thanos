@@ -21,7 +21,7 @@ import (
 )
 
 func labelValuesMatchingTestValues() []string {
-	vs := []string{"", "a", "ab", "abc", "abd", "ac", "b", "foo", "foo-", "foo-1", "foobar", "foobaz", "fooBar", "FOO-1", "foa-2",
+	vs := []string{"", "a", "ab", "abc", "abe", "ac", "b", "foo", "foo-", "foo-1", "foobar", "foobaz", "fooBar", "FOO-1", "foa-2",
 		"bar1-x", "bar10-y", "foo9-", "a\nb", "a\nbc", "日本", "日本語", "\xff", "\xffa", "\xffx", "\uFFFD", "\uFFFDx", "abcdef", "abcDEF", "pod-ab", "pod-ba", "pod-c"}
 	for i := range 300 {
 		vs = append(vs, fmt.Sprintf("api-%d-%x", i%7, i*7919), fmt.Sprintf("web-%d", i), fmt.Sprintf("worker-%04d", i))
