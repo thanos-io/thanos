@@ -14,7 +14,7 @@ We use *breaking :warning:* to mark changes that are not backward compatible (re
 
 ### Fixed
 
-- [#XXXX](https://github.com/thanos-io/thanos/pull/XXXX): Receive: Fix goroutine leak when a peer is removed from the hashring while writes to it are still queued. Queued writes are now run instead of being dropped.
+- [#9274](https://github.com/thanos-io/thanos/pull/9274): Receive: Fix goroutine leak when a peer is removed from the hashring while writes to it are still queued. Queued writes are now run instead of being dropped.
 
 ### Changed
 
