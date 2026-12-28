@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"math/rand"
+	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -205,5 +206,40 @@ func BenchmarkBinaryReader_PostingsOffsets(b *testing.B) {
 			})
 		}
 		testutil.Ok(b, br.Close())
+	}
+}
+
+// BenchmarkBinaryReader_Open compares opening an index-header by walking its tables with
+// opening it from the sampled index-header file. Both run with a warm page cache.
+func BenchmarkBinaryReader_Open(b *testing.B) {
+	ctx := context.Background()
+	dir, id, _, _ := prepareBenchHeader(b)
+	hdr := filepath.Join(dir, id.String(), block.IndexHeaderFilename)
+
+	for _, tc := range []struct {
+		name    string
+		sampled bool
+	}{{name: "full walk"}, {name: "sampled file", sampled: true}} {
+		b.Run(tc.name, func(b *testing.B) {
+			// Write the sampled file once, outside the measured loop.
+			br, err := NewBinaryReader(ctx, log.NewNopLogger(), nil, dir, id, 32, NewBinaryReaderMetrics(nil), WithSampledIndexHeader(tc.sampled))
+			testutil.Ok(b, err)
+			testutil.Ok(b, br.Close())
+
+			b.ReportAllocs()
+			for b.Loop() {
+				br, err := NewBinaryReader(ctx, log.NewNopLogger(), nil, dir, id, 32, NewBinaryReaderMetrics(nil), WithSampledIndexHeader(tc.sampled))
+				testutil.Ok(b, err)
+				testutil.Ok(b, br.Close())
+			}
+			if tc.sampled {
+				hi, err := os.Stat(hdr)
+				testutil.Ok(b, err)
+				si, err := os.Stat(filepath.Join(dir, id.String(), SampledFilename))
+				testutil.Ok(b, err)
+				b.ReportMetric(float64(hi.Size()), "index-header-bytes")
+				b.ReportMetric(float64(si.Size()), "sampled-bytes")
+			}
+		})
 	}
 }

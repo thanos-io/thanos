@@ -262,6 +262,21 @@ Flags:
                                  If true, Store Gateway will lazy memory map
                                  index-header only once the block is required by
                                  a query.
+      --[no-]store.enable-sampled-index-header
+                                 Experimental. If true, Store Gateway writes the
+                                 in-memory samples of each local index-header
+                                 to a sampled index-header file next to it, and
+                                 loads them from that file when the index-header
+                                 is opened again (for example after a restart
+                                 or when the lazy reader reloads it) instead of
+                                 walking the index-header's symbols and postings
+                                 offset tables. The full index-header is still
+                                 kept and used for lookups. The file is a local
+                                 cache and is rebuilt when it is missing or
+                                 does not match. Loads that use the file do
+                                 not verify the checksums of the symbols and
+                                 postings offset tables, so on-disk corruption
+                                 of those tables is not detected.
       --[no-]store.enable-lazy-expanded-postings
                                  If true, Store Gateway will estimate postings
                                  size and try to lazily expand postings if

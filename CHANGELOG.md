@@ -12,6 +12,8 @@ We use *breaking :warning:* to mark changes that are not backward compatible (re
 
 ### Added
 
+- [#9214](https://github.com/thanos-io/thanos/pull/9214): Store: Add experimental `--store.enable-sampled-index-header` flag. When enabled, the Store Gateway writes the in-memory samples of each local index-header to a sampled index-header file, `index-header.sampled`, next to it, so that opening the index-header again after a restart or a lazy reader reload does not walk its symbols and postings offset tables. Adds the `thanos_bucket_store_indexheader_sampled_load_total` and `thanos_bucket_store_indexheader_sampled_write_total` metrics.
+
 ### Fixed
 
 ### Changed

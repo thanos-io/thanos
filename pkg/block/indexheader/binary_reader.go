@@ -70,11 +70,13 @@ func newCRC32() hash.Hash32 {
 type BinaryReaderMetrics struct {
 	downloadDuration prometheus.Histogram
 	loadDuration     prometheus.Histogram
+	sampledLoads     *prometheus.CounterVec
+	sampledWrites    *prometheus.CounterVec
 }
 
 // NewBinaryReaderMetrics makes new BinaryReaderMetrics.
 func NewBinaryReaderMetrics(reg prometheus.Registerer) *BinaryReaderMetrics {
-	return &BinaryReaderMetrics{
+	m := &BinaryReaderMetrics{
 		downloadDuration: promauto.With(reg).NewHistogram(prometheus.HistogramOpts{
 			Name:                           "indexheader_download_duration_seconds",
 			Help:                           "Duration of the index-header download from objstore in seconds.",
@@ -89,7 +91,50 @@ func NewBinaryReaderMetrics(reg prometheus.Registerer) *BinaryReaderMetrics {
 			NativeHistogramMaxBucketNumber: 256,
 			NativeHistogramBucketFactor:    1.1,
 		}),
+		sampledLoads: promauto.With(reg).NewCounterVec(prometheus.CounterOpts{
+			Name: "indexheader_sampled_load_total",
+			Help: "Total number of sampled index-header loads by result. Only counted when the sampled index-header is enabled.",
+		}, []string{"result"}),
+		sampledWrites: promauto.With(reg).NewCounterVec(prometheus.CounterOpts{
+			Name: "indexheader_sampled_write_total",
+			Help: "Total number of sampled index-header writes by result. Only counted when the sampled index-header is enabled.",
+		}, []string{"result"}),
 	}
+	for _, result := range []string{sampledLoadHit, sampledLoadNotFound, sampledLoadInvalid, sampledLoadReadError} {
+		m.sampledLoads.WithLabelValues(result)
+	}
+	for _, result := range []string{sampledWriteSuccess, sampledWriteFailure} {
+		m.sampledWrites.WithLabelValues(result)
+	}
+	return m
+}
+
+// BinaryReaderOption configures a BinaryReader.
+type BinaryReaderOption func(o *binaryReaderOptions)
+
+type binaryReaderOptions struct {
+	sampledIndexHeader bool
+}
+
+// WithSampledIndexHeader enables the sampled index-header. When enabled, a reader backed by an
+// index-header file persists its in-memory samples to SampledFilename next to it, and later
+// readers of the same file load them from there instead of walking the symbols and postings
+// offset tables. The sampled index-header does not replace the index-header, which lookups
+// still read. It is a local cache only: it is rebuilt whenever it is missing, invalid or does
+// not match the index-header, the postings sampling value or the symbols sampling factor. It is
+// not used for index-headers of V1 indexes or for in-memory index-headers.
+func WithSampledIndexHeader(enabled bool) BinaryReaderOption {
+	return func(o *binaryReaderOptions) {
+		o.sampledIndexHeader = enabled
+	}
+}
+
+func newBinaryReaderOptions(opts []BinaryReaderOption) binaryReaderOptions {
+	var o binaryReaderOptions
+	for _, opt := range opts {
+		opt(&o)
+	}
+	return o
 }
 
 // BinaryTOC is a table of content for index-header file.
@@ -544,7 +589,7 @@ type BinaryReader struct {
 	postingsV1 map[string]map[string]index.Range
 
 	// Symbols struct that keeps only 1/postingOffsetsInMemSampling in the memory, then looks up the rest via mmap.
-	symbols *index.Symbols
+	symbols *symbols
 	// Cache of the label name symbol lookups,
 	// as there are not many and they are half of all lookups.
 	nameSymbols map[uint32]string
@@ -568,10 +613,11 @@ type BinaryReader struct {
 }
 
 // NewBinaryReader loads or builds new index-header if not present on disk.
-func NewBinaryReader(ctx context.Context, logger log.Logger, bkt objstore.BucketReader, dir string, id ulid.ULID, postingOffsetsInMemSampling int, metrics *BinaryReaderMetrics) (*BinaryReader, error) {
+func NewBinaryReader(ctx context.Context, logger log.Logger, bkt objstore.BucketReader, dir string, id ulid.ULID, postingOffsetsInMemSampling int, metrics *BinaryReaderMetrics, opts ...BinaryReaderOption) (*BinaryReader, error) {
+	o := newBinaryReaderOptions(opts)
 	if dir != "" {
 		binfn := filepath.Join(dir, id.String(), block.IndexHeaderFilename)
-		br, err := newFileBinaryReader(binfn, postingOffsetsInMemSampling, metrics)
+		br, err := newFileBinaryReader(logger, binfn, postingOffsetsInMemSampling, metrics, o)
 		if err == nil {
 			return br, nil
 		}
@@ -584,7 +630,7 @@ func NewBinaryReader(ctx context.Context, logger log.Logger, bkt objstore.Bucket
 		}
 
 		level.Debug(logger).Log("msg", "built index-header file", "path", binfn, "elapsed", time.Since(start))
-		return newFileBinaryReader(binfn, postingOffsetsInMemSampling, metrics)
+		return newFileBinaryReader(logger, binfn, postingOffsetsInMemSampling, metrics, o)
 	} else {
 		buf, err := WriteBinary(ctx, bkt, id, "", metrics.downloadDuration)
 		if err != nil {
@@ -604,14 +650,14 @@ func newMemoryBinaryReader(buf []byte, postingOffsetsInMemSampling int, metrics 
 		metrics:                     metrics,
 	}
 
-	if err := r.init(); err != nil {
+	if err := r.init(log.NewNopLogger(), ""); err != nil {
 		return nil, err
 	}
 
 	return r, nil
 }
 
-func newFileBinaryReader(path string, postingOffsetsInMemSampling int, metrics *BinaryReaderMetrics) (bw *BinaryReader, err error) {
+func newFileBinaryReader(logger log.Logger, path string, postingOffsetsInMemSampling int, metrics *BinaryReaderMetrics, o binaryReaderOptions) (bw *BinaryReader, err error) {
 	f, err := fileutil.OpenMmapFile(path)
 	if err != nil {
 		return nil, err
@@ -630,7 +676,11 @@ func newFileBinaryReader(path string, postingOffsetsInMemSampling int, metrics *
 		metrics:                     metrics,
 	}
 
-	if err := r.init(); err != nil {
+	sampledPath := ""
+	if o.sampledIndexHeader {
+		sampledPath = filepath.Join(filepath.Dir(path), SampledFilename)
+	}
+	if err := r.init(logger, sampledPath); err != nil {
 		return nil, err
 	}
 
@@ -661,12 +711,26 @@ func newBinaryTOCFromByteSlice(bs index.ByteSlice) (*BinaryTOC, error) {
 	}, nil
 }
 
-func (r *BinaryReader) init() (err error) {
+// init reads the header and TOC and builds the in-memory samples. If sampledPath is not empty,
+// the samples of a V2 index-header are restored from and persisted to that file.
+func (r *BinaryReader) init(logger log.Logger, sampledPath string) (err error) {
 	start := time.Now()
 
 	defer func() {
 		r.metrics.loadDuration.Observe(time.Since(start).Seconds())
 	}()
+
+	if err := r.readHeaderAndTOC(); err != nil {
+		return err
+	}
+	if sampledPath != "" && r.indexVersion == index.FormatV2 {
+		return r.initWithSampled(logger, sampledPath)
+	}
+	return r.initSamples()
+}
+
+// readHeaderAndTOC parses the header and the TOC. It reads only the start and the end of the index-header.
+func (r *BinaryReader) readHeaderAndTOC() (err error) {
 	// Verify header.
 	if r.b.Len() < headerLen {
 		return errors.Wrap(encoding.ErrInvalidSize, "index header's header")
@@ -687,9 +751,12 @@ func (r *BinaryReader) init() (err error) {
 	if err != nil {
 		return errors.Wrap(err, "read index header TOC")
 	}
+	return nil
+}
 
-	// TODO(bwplotka): Consider contributing to Prometheus to allow specifying custom number for symbolsFactor.
-	r.symbols, err = index.NewSymbols(r.b, r.indexVersion, int(r.toc.Symbols))
+// initSamples walks the symbols and postings offset tables to build the in-memory samples.
+func (r *BinaryReader) initSamples() (err error) {
+	r.symbols, err = newSymbols(r.b, r.indexVersion, int(r.toc.Symbols))
 	if err != nil {
 		return errors.Wrap(err, "read symbols")
 	}

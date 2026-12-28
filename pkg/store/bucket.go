@@ -452,6 +452,8 @@ type BucketStore struct {
 	blockEstimatedMaxChunkFunc  BlockEstimator
 
 	indexHeaderLazyDownloadStrategy indexheader.LazyDownloadIndexHeaderFunc
+	// sampledIndexHeader enables the sampled index-header file next to local index-headers.
+	sampledIndexHeader bool
 
 	requestLoggerFunc RequestLoggerFunc
 
@@ -623,6 +625,16 @@ func WithIndexHeaderLazyDownloadStrategy(strategy indexheader.LazyDownloadIndexH
 	}
 }
 
+// WithSampledIndexHeader enables the sampled index-header: the in-memory samples of each local
+// index-header are persisted to a file next to it, so that reopening the index-header (after a
+// restart or a lazy reader reload) does not walk its symbols and postings offset tables again.
+// Experimental.
+func WithSampledIndexHeader(enabled bool) BucketStoreOption {
+	return func(s *BucketStore) {
+		s.sampledIndexHeader = enabled
+	}
+}
+
 // BlockLifecycleCallback specifies callbacks that will be called during the lifecycle of a block.
 type BlockLifecycleCallback interface {
 	// PreAdd is called before adding a block to indicate if the block needs to be added.
@@ -696,7 +708,9 @@ func NewBucketStore(
 
 	// Depend on the options
 	indexReaderPoolMetrics := indexheader.NewReaderPoolMetrics(extprom.WrapRegistererWithPrefix("thanos_bucket_store_", s.reg))
-	s.indexReaderPool = indexheader.NewReaderPool(s.logger, lazyIndexReaderEnabled, lazyIndexReaderIdleTimeout, indexReaderPoolMetrics, s.indexHeaderLazyDownloadStrategy)
+	s.indexReaderPool = indexheader.NewReaderPool(s.logger, lazyIndexReaderEnabled, lazyIndexReaderIdleTimeout, indexReaderPoolMetrics, s.indexHeaderLazyDownloadStrategy,
+		indexheader.WithSampledIndexHeader(s.sampledIndexHeader),
+	)
 	s.metrics = newBucketStoreMetrics(s.reg, s.chunkPool) // TODO(metalmatze): Might be possible via Option too
 
 	if err := s.validate(); err != nil {
