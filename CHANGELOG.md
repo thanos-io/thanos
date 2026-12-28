@@ -14,6 +14,8 @@ We use *breaking :warning:* to mark changes that are not backward compatible (re
 
 ### Fixed
 
+- [#9272](https://github.com/thanos-io/thanos/pull/9272): Query: Reject negative `--query.max-concurrent` and `--query.max-concurrent-select` values at startup instead of silently disabling the concurrency limit.
+
 ### Changed
 
 ## [v0.43.0-rc.0](https://github.com/thanos-io/thanos/tree/release-0.43) - 2026 12 26 (in progress)

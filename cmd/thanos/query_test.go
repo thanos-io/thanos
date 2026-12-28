@@ -133,3 +133,22 @@ func TestLookbackDeltaFactory(t *testing.T) {
 		}
 	}
 }
+
+func TestValidateQueryConcurrency(t *testing.T) {
+	for _, tc := range []struct {
+		name                 string
+		maxConcurrentQueries int
+		maxConcurrentSelects int
+		wantErr              bool
+	}{
+		{name: "defaults", maxConcurrentQueries: 20, maxConcurrentSelects: 4},
+		{name: "zero means no limit", maxConcurrentQueries: 0, maxConcurrentSelects: 0},
+		{name: "negative queries", maxConcurrentQueries: -20, maxConcurrentSelects: 4, wantErr: true},
+		{name: "negative selects", maxConcurrentQueries: 20, maxConcurrentSelects: -1, wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := validateQueryConcurrency(tc.maxConcurrentQueries, tc.maxConcurrentSelects)
+			testutil.Equals(t, tc.wantErr, err != nil)
+		})
+	}
+}
