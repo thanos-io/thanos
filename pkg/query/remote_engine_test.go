@@ -24,6 +24,36 @@ import (
 	"github.com/thanos-io/thanos/pkg/store/labelpb"
 )
 
+func TestRemoteEngineWarning(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name     string
+		warning  string
+		expected string
+	}{
+		{
+			name:     "PromQL info",
+			warning:  "PromQL info: metric might not be a counter",
+			expected: "PromQL info: metric might not be a counter",
+		},
+		{
+			name:     "PromQL warning",
+			warning:  "PromQL warning: something",
+			expected: "PromQL warning: something",
+		},
+		{
+			name:     "store warning",
+			warning:  "some store warning",
+			expected: "remote query warning (remote.example:10901): some store warning",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			testutil.Equals(t, tc.expected, remoteEngineWarning("remote.example:10901", tc.warning).Error())
+		})
+	}
+}
+
 func TestRemoteEngine_Warnings(t *testing.T) {
 	t.Parallel()
 
