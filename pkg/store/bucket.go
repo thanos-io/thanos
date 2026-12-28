@@ -3007,7 +3007,7 @@ func toPostingGroupWithMatching(ctx context.Context, lvalsFn func(name string) (
 			return newPostingGroup(true, m.Name, nil, []string{m.Value}), nil, nil
 		}
 
-		if lvalsMatchingFn != nil && m.Value != "" && !(m.Type == labels.MatchNotRegexp && m.Value == ".+") {
+		if lvalsMatchingFn != nil && m.Value != "" && (m.Type != labels.MatchNotRegexp || m.Value != ".+") {
 			toRemove, err := lvalsMatchingFn(ctx, m.Name, func(v string) bool { return !m.Matches(v) })
 			if err != nil {
 				return nil, nil, err
@@ -3055,7 +3055,7 @@ func toPostingGroupWithMatching(ctx context.Context, lvalsFn func(name string) (
 		return newPostingGroup(false, m.Name, []string{m.Value}, nil), nil, nil
 	}
 
-	if lvalsMatchingFn != nil && m.Value != "" && !(m.Type == labels.MatchRegexp && m.Value == ".+") {
+	if lvalsMatchingFn != nil && m.Value != "" && (m.Type != labels.MatchRegexp || m.Value != ".+") {
 		toAdd, err := lvalsMatchingFn(ctx, m.Name, m.Matches)
 		if err != nil {
 			return nil, nil, err

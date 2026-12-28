@@ -12,6 +12,8 @@ import (
 	"github.com/prometheus/prometheus/model/labels"
 )
 
+var benchLabelValuesSink []string
+
 func BenchmarkBinaryReader_LabelValuesMatching(b *testing.B) {
 	ctx := context.Background()
 	dir, id, _, _ := prepareBenchHeader(b)
@@ -55,6 +57,7 @@ func BenchmarkBinaryReader_LabelValuesMatching(b *testing.B) {
 						out = append(out, v)
 					}
 				}
+				benchLabelValuesSink = out
 			}
 		})
 		b.Run("matcher="+tc.name+"/impl=LabelValuesMatching", func(b *testing.B) {

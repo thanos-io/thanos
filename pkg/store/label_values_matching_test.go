@@ -64,7 +64,7 @@ func TestMatchersToPostingGroupsWithMatching(t *testing.T) {
 			matcherSets = append(matcherSets, []*labels.Matcher{labels.MustNewMatcher(typ, "pod", re)})
 		}
 	}
-	for _, ms := range [][]*labels.Matcher{
+	matcherSets = append(matcherSets, [][]*labels.Matcher{
 		{labels.MustNewMatcher(labels.MatchRegexp, "pod", "")},
 		{labels.MustNewMatcher(labels.MatchNotRegexp, "pod", "")},
 		{labels.MustNewMatcher(labels.MatchNotEqual, "pod", "foo")},
@@ -77,9 +77,7 @@ func TestMatchersToPostingGroupsWithMatching(t *testing.T) {
 		{labels.MustNewMatcher(labels.MatchRegexp, "pod", "foo.*"), labels.MustNewMatcher(labels.MatchRegexp, "ns", "ns-(1|2)")},
 		{labels.MustNewMatcher(labels.MatchRegexp, "pod", "foo.*"), labels.MustNewMatcher(labels.MatchNotRegexp, "pod", "foo-.*")},
 		{labels.MustNewMatcher(labels.MatchRegexp, "pod", `(api\-|web\-).*`), labels.MustNewMatcher(labels.MatchRegexp, "ns", "ns-.*1")},
-	} {
-		matcherSets = append(matcherSets, ms)
-	}
+	}...)
 
 	for _, sampling := range []int{1, 3, 32} {
 		br, err := indexheader.NewBinaryReader(ctx, log.NewNopLogger(), bkt, tmpDir, id, sampling, indexheader.NewBinaryReaderMetrics(nil))
