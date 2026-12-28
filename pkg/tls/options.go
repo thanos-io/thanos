@@ -82,7 +82,7 @@ func NewServerConfig(logger log.Logger, certPath, keyPath, clientCA, tlsMinVersi
 
 		certPool := x509.NewCertPool()
 		if !certPool.AppendCertsFromPEM(caPEM) {
-			return nil, errors.Wrap(err, "building client CA")
+			return nil, errors.Errorf("building client CA: no valid certificates found in %s", clientCA)
 		}
 		tlsCfg.ClientCAs = certPool
 		tlsCfg.ClientAuth = tls.RequireAndVerifyClientCert
@@ -140,7 +140,7 @@ func NewClientConfig(logger log.Logger, cert, key, caCert, serverName string, sk
 
 		certPool = x509.NewCertPool()
 		if !certPool.AppendCertsFromPEM(caPEM) {
-			return nil, errors.Wrap(err, "building client CA")
+			return nil, errors.Errorf("building client CA: no valid certificates found in %s", caCert)
 		}
 		level.Debug(logger).Log("msg", "TLS client using provided certificate pool")
 	} else {

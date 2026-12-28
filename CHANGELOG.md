@@ -14,6 +14,8 @@ We use *breaking :warning:* to mark changes that are not backward compatible (re
 
 ### Fixed
 
+- [#9270](https://github.com/thanos-io/thanos/pull/9270): TLS: Return an error when the configured client CA file contains no valid certificates. Previously the server silently started with TLS disabled and the client was left with an empty trust pool.
+
 ### Changed
 
 ## [v0.43.0-rc.0](https://github.com/thanos-io/thanos/tree/release-0.43) - 2026 12 26 (in progress)
