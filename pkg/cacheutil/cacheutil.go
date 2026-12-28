@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"github.com/pkg/errors"
-	"github.com/sony/gobreaker"
+	"github.com/sony/gobreaker/v2"
 	"golang.org/x/sync/errgroup"
 
 	"github.com/thanos-io/thanos/pkg/gate"
@@ -98,7 +98,7 @@ type noopCircuitBreaker struct{}
 func (noopCircuitBreaker) Execute(f func() error) error { return f() }
 
 type gobreakerCircuitBreaker struct {
-	*gobreaker.CircuitBreaker
+	*gobreaker.CircuitBreaker[any]
 }
 
 func (cb gobreakerCircuitBreaker) Execute(f func() error) error {
@@ -112,7 +112,7 @@ func newCircuitBreaker(name string, config CircuitBreakerConfig) CircuitBreaker 
 	if !config.Enabled {
 		return noopCircuitBreaker{}
 	}
-	return gobreakerCircuitBreaker{gobreaker.NewCircuitBreaker(gobreaker.Settings{
+	return gobreakerCircuitBreaker{gobreaker.NewCircuitBreaker[any](gobreaker.Settings{
 		Name:        name,
 		MaxRequests: config.HalfOpenMaxRequests,
 		Interval:    10 * time.Second,
