@@ -935,6 +935,61 @@ func TestReceiveSaturatedPoolRF2(t *testing.T) {
 
 }
 
+// synctest.Test controls fake time so t.Parallel() is not used.
+func TestHandlerRemoteWriteToClosedPeer(t *testing.T) {
+	fakePeers := &fakePeersGroup{clients: map[Endpoint]*peerWorker{}}
+	limiter, err := NewLimiter(extkingpin.NewNopConfig(), nil, RouterIngestor, log.NewNopLogger(), 1*time.Second)
+	require.NoError(t, err)
+
+	app := &fakeAppendable{
+		appender: newFakeAppender(nil, nil, nil),
+	}
+
+	h := NewHandler(log.NewNopLogger(), &Options{
+		ReplicationFactor: 1,
+		ForwardTimeout:    time.Minute,
+		Writer:            NewWriter(log.NewNopLogger(), newFakeTenantAppendable(app), &WriterOptions{}),
+		Limiter:           limiter,
+		Endpoint:          newUniqueEndpoint().String(),
+	})
+
+	endpoints := []Endpoint{
+		{
+			Address: newUniqueEndpoint().String(),
+		},
+	}
+
+	cfg := []HashringConfig{{
+		Hashring:  "test",
+		Endpoints: endpoints,
+	}}
+
+	hashring, err := NewMultiHashring(AlgorithmHashmod, 1, cfg, prometheus.NewRegistry())
+	require.NoError(t, err)
+
+	h.Hashring(hashring)
+	h.peers = fakePeers
+
+	synctest.Test(t, func(t *testing.T) {
+		t.Cleanup(func() { require.NoError(t, fakePeers.Close()) })
+
+		peer := newPeerWorker(
+			&alwaysSucceedClient{},
+			prometheus.NewHistogram(prometheus.HistogramOpts{}),
+			1, 0,
+		)
+		peer.wp.Init()
+		peer.wp.Close()
+		synctest.Wait()
+		fakePeers.clients[endpoints[0]] = peer
+
+		start := time.Now()
+		_, err := h.RemoteWrite(t.Context(), &storepb.WriteRequest{Timeseries: makeSeriesWithValues(1)})
+		require.Equal(t, codes.Unavailable, status.Code(err))
+		require.Zero(t, time.Since(start))
+	})
+}
+
 func TestReceiveWithConsistencyDelayHashmod(t *testing.T) {
 	if testing.
 		Short() {
