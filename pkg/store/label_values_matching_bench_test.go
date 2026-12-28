@@ -107,11 +107,12 @@ func BenchmarkMatchersToPostingGroups_HighCardinalityRegex(b *testing.B) {
 		{"namespace=~.*-1.*", []*labels.Matcher{re(labels.MatchRegexp, "namespace", ".*-1.*")}},
 	}
 	modes := []struct {
-		name   string
-		filter bool
+		name               string
+		filter, prefixSeek bool
 	}{
-		{"baseline", false},
-		{"filter", true},
+		{"baseline", false, false},
+		{"filter", true, false},
+		{"filter+prefix", true, true},
 	}
 	for _, q := range queries {
 		exp, err := matchersToPostingGroups(ctx, br.LabelValues, q.ms)
@@ -121,7 +122,7 @@ func BenchmarkMatchersToPostingGroups_HighCardinalityRegex(b *testing.B) {
 			if mode.filter {
 				lvalsMatchingFn = br.LabelValuesMatching
 			}
-			got, err := matchersToPostingGroupsWithMatching(ctx, br.LabelValues, lvalsMatchingFn, q.ms)
+			got, err := matchersToPostingGroupsWithMatching(ctx, br.LabelValues, lvalsMatchingFn, mode.prefixSeek, q.ms)
 			testutil.Ok(b, err)
 			testutil.Equals(b, len(exp), len(got))
 			for i := range exp {
@@ -131,7 +132,7 @@ func BenchmarkMatchersToPostingGroups_HighCardinalityRegex(b *testing.B) {
 			b.Run(fmt.Sprintf("matchers=%s/mode=%s", q.name, mode.name), func(b *testing.B) {
 				b.ReportAllocs()
 				for b.Loop() {
-					if _, err := matchersToPostingGroupsWithMatching(ctx, br.LabelValues, lvalsMatchingFn, q.ms); err != nil {
+					if _, err := matchersToPostingGroupsWithMatching(ctx, br.LabelValues, lvalsMatchingFn, mode.prefixSeek, q.ms); err != nil {
 						b.Fatal(err)
 					}
 				}

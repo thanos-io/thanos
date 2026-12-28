@@ -87,14 +87,16 @@ func TestMatchersToPostingGroupsWithMatching(t *testing.T) {
 		for _, ms := range matcherSets {
 			exp, err := matchersToPostingGroups(ctx, br.LabelValues, ms)
 			testutil.Ok(t, err)
-			got, err := matchersToPostingGroupsWithMatching(ctx, br.LabelValues, br.LabelValuesMatching, ms)
-			testutil.Ok(t, err)
-			testutil.Equals(t, len(exp), len(got), "sampling %d matchers %v", sampling, ms)
-			for i := range exp {
-				testutil.Equals(t, exp[i].name, got[i].name)
-				testutil.Equals(t, exp[i].addAll, got[i].addAll, "matchers %v", ms)
-				testutil.Equals(t, exp[i].addKeys, got[i].addKeys, "sampling %d matchers %v", sampling, ms)
-				testutil.Equals(t, exp[i].removeKeys, got[i].removeKeys, "sampling %d matchers %v", sampling, ms)
+			for _, prefixSeek := range []bool{false, true} {
+				got, err := matchersToPostingGroupsWithMatching(ctx, br.LabelValues, br.LabelValuesMatching, prefixSeek, ms)
+				testutil.Ok(t, err)
+				testutil.Equals(t, len(exp), len(got), "sampling %d matchers %v prefixSeek %v", sampling, ms, prefixSeek)
+				for i := range exp {
+					testutil.Equals(t, exp[i].name, got[i].name)
+					testutil.Equals(t, exp[i].addAll, got[i].addAll, "matchers %v", ms)
+					testutil.Equals(t, exp[i].addKeys, got[i].addKeys, "sampling %d matchers %v prefixSeek %v", sampling, ms, prefixSeek)
+					testutil.Equals(t, exp[i].removeKeys, got[i].removeKeys, "sampling %d matchers %v prefixSeek %v", sampling, ms, prefixSeek)
+				}
 			}
 		}
 		testutil.Ok(t, br.Close())

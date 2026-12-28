@@ -38,7 +38,7 @@ func BenchmarkBinaryReader_LabelValuesMatching(b *testing.B) {
 				want++
 			}
 		}
-		got, err := br.LabelValuesMatching(ctx, tc.m.Name, tc.m.Matches)
+		got, err := br.LabelValuesMatching(ctx, tc.m.Name, nil, tc.m.Matches)
 		testutil.Ok(b, err)
 		testutil.Equals(b, want, len(got))
 
@@ -60,7 +60,7 @@ func BenchmarkBinaryReader_LabelValuesMatching(b *testing.B) {
 		b.Run("matcher="+tc.name+"/impl=LabelValuesMatching", func(b *testing.B) {
 			b.ReportAllocs()
 			for b.Loop() {
-				if _, err := br.LabelValuesMatching(ctx, tc.m.Name, tc.m.Matches); err != nil {
+				if _, err := br.LabelValuesMatching(ctx, tc.m.Name, nil, tc.m.Matches); err != nil {
 					b.Fatal(err)
 				}
 			}

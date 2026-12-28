@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/binary"
 	"sort"
+	"strings"
 
 	"github.com/pkg/errors"
 	"github.com/prometheus/prometheus/tsdb/encoding"
@@ -18,7 +19,7 @@ const checkContextEveryNValues = 4096
 var errCorruptPostingsOffsetTable = errors.New("corrupt postings offset table entry")
 
 // LabelValuesMatching implements Reader.
-func (r *BinaryReader) LabelValuesMatching(ctx context.Context, name string, match func(string) bool) ([]string, error) {
+func (r *BinaryReader) LabelValuesMatching(ctx context.Context, name string, prefixes []string, match func(string) bool) ([]string, error) {
 	if r.indexVersion == index.FormatV1 {
 		e, ok := r.postingsV1[name]
 		if !ok {
@@ -44,18 +45,49 @@ func (r *BinaryReader) LabelValuesMatching(ctx context.Context, name string, mat
 	}
 
 	var values []string
-	err := r.scanValues(ctx, tbl.B, e, func(v string) {
-		if match(v) {
-			values = append(values, v)
+	if len(prefixes) == 0 {
+		err := r.scanValues(ctx, tbl.B, e, 0, func(v string) bool {
+			if match(v) {
+				values = append(values, v)
+			}
+			return true
+		})
+		return values, err
+	}
+
+	last := ""
+	for j, p := range prefixes {
+		if j > 0 && strings.HasPrefix(p, last) {
+			continue
 		}
-	})
-	return values, err
+		last = p
+		i := sort.Search(len(e.offsets), func(i int) bool { return e.offsets[i].value > p })
+		if i > 0 {
+			i--
+		}
+		err := r.scanValues(ctx, tbl.B, e, i, func(v string) bool {
+			if v < p {
+				return true
+			}
+			if !strings.HasPrefix(v, p) {
+				return false
+			}
+			if match(v) {
+				values = append(values, v)
+			}
+			return true
+		})
+		if err != nil {
+			return nil, err
+		}
+	}
+	return values, nil
 }
 
-// scanValues calls fn on each value of e in order.
-func (r *BinaryReader) scanValues(ctx context.Context, b []byte, e *postingValueOffsets, fn func(string)) error {
+// scanValues calls fn on each value of e in order, starting at sample start, until fn returns false or the last value is reached.
+func (r *BinaryReader) scanValues(ctx context.Context, b []byte, e *postingValueOffsets, start int, fn func(string) bool) error {
 	lastVal := e.offsets[len(e.offsets)-1].value
-	pos := e.offsets[0].tableOff
+	pos := e.offsets[start].tableOff
 	skip := 0
 	for n := 1; ; n++ {
 		if n%checkContextEveryNValues == 0 && ctx.Err() != nil {
@@ -87,8 +119,7 @@ func (r *BinaryReader) scanValues(ctx context.Context, b []byte, e *postingValue
 		pos += k
 		v := yoloString(b[pos : pos+int(l)])
 		pos += int(l)
-		fn(v)
-		if v == lastVal {
+		if !fn(v) || v == lastVal {
 			return nil
 		}
 		for pos < len(b) && b[pos] >= 0x80 {

@@ -216,7 +216,7 @@ func (r *LazyBinaryReader) LabelValues(name string) ([]string, error) {
 }
 
 // LabelValuesMatching implements Reader.
-func (r *LazyBinaryReader) LabelValuesMatching(ctx context.Context, name string, match func(string) bool) ([]string, error) {
+func (r *LazyBinaryReader) LabelValuesMatching(ctx context.Context, name string, prefixes []string, match func(string) bool) ([]string, error) {
 	r.readerMx.RLock()
 	defer r.readerMx.RUnlock()
 
@@ -225,7 +225,7 @@ func (r *LazyBinaryReader) LabelValuesMatching(ctx context.Context, name string,
 	}
 
 	r.usedAt.Store(time.Now().UnixNano())
-	return r.reader.LabelValuesMatching(ctx, name, match)
+	return r.reader.LabelValuesMatching(ctx, name, prefixes, match)
 }
 
 // LabelNames implements Reader.
