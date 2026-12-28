@@ -7,6 +7,7 @@
 package main
 
 import (
+	"context"
 	"net/url"
 	"strconv"
 	"strings"
@@ -28,6 +29,7 @@ import (
 	"github.com/thanos-io/thanos/pkg/extgrpc"
 	"github.com/thanos-io/thanos/pkg/extgrpc/snappy"
 	"github.com/thanos-io/thanos/pkg/extkingpin"
+	"github.com/thanos-io/thanos/pkg/logutil"
 	"github.com/thanos-io/thanos/pkg/shipper"
 	"github.com/thanos-io/thanos/pkg/tls"
 )
@@ -349,6 +351,7 @@ func parseFlagLabels(s []string) (labels.Labels, error) {
 type goMemLimitConfig struct {
 	enableAutoGoMemlimit bool
 	memlimitRatio        float64
+	memlimitRefresh      time.Duration
 }
 
 func (gml *goMemLimitConfig) registerFlag(cmd extkingpin.FlagClause) *goMemLimitConfig {
@@ -360,10 +363,14 @@ func (gml *goMemLimitConfig) registerFlag(cmd extkingpin.FlagClause) *goMemLimit
 		"The ratio of reserved GOMEMLIMIT memory to the detected maximum container or system memory.").
 		Default("0.9").FloatVar(&gml.memlimitRatio)
 
+	cmd.Flag("auto-gomemlimit.refresh-interval",
+		"Interval at which to re-detect the container or system memory limit and update GOMEMLIMIT accordingly. Useful when the limit can change at runtime, e.g. with a Vertical Pod Autoscaler. Set to 0 to detect the limit only once at startup. Note that a downward change in the limit can cause a temporary increase in garbage collection activity. Only used when --enable-auto-gomemlimit is set.").
+		Default("0s").DurationVar(&gml.memlimitRefresh)
+
 	return gml
 }
 
-func configureGoAutoMemLimit(common goMemLimitConfig) (int64, error) {
+func configureGoAutoMemLimit(ctx context.Context, logger log.Logger, common goMemLimitConfig) (int64, error) {
 	var (
 		err    error
 		limits int64 = -1
@@ -371,6 +378,10 @@ func configureGoAutoMemLimit(common goMemLimitConfig) (int64, error) {
 
 	if common.memlimitRatio <= 0.0 || common.memlimitRatio > 1.0 {
 		return limits, errors.New("--auto-gomemlimit.ratio must be greater than 0 and less than or equal to 1.")
+	}
+
+	if common.memlimitRefresh < 0 {
+		return limits, errors.New("--auto-gomemlimit.refresh-interval must be greater than or equal to 0.")
 	}
 
 	if common.enableAutoGoMemlimit {
@@ -382,6 +393,8 @@ func configureGoAutoMemLimit(common goMemLimitConfig) (int64, error) {
 					memlimit.FromSystem,
 				),
 			),
+			memlimit.WithRefreshInterval(ctx, common.memlimitRefresh),
+			memlimit.WithLogger(logutil.GoKitLogToSlog(logger).With("component", "automemlimit")),
 		)
 		if err != nil {
 			return -1, errors.Wrap(err, "Failed to set GOMEMLIMIT automatically")
