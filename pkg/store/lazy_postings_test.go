@@ -287,6 +287,10 @@ func (h *mockIndexHeaderReader) LookupSymbol(ctx context.Context, o uint32) (str
 
 func (h *mockIndexHeaderReader) LabelValues(name string) ([]string, error) { return nil, nil }
 
+func (h *mockIndexHeaderReader) LabelValuesMatching(context.Context, string, func(string) bool) ([]string, error) {
+	return nil, nil
+}
+
 func (h *mockIndexHeaderReader) LabelNames() ([]string, error) { return nil, nil }
 
 func TestOptimizePostingsFetchByDownloadedBytes(t *testing.T) {

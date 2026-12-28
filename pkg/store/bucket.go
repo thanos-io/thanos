@@ -2694,7 +2694,7 @@ func (r *bucketIndexReader) ExpandedPostings(
 		hasAdds      = false
 	)
 
-	postingGroups, err := matchersToPostingGroups(ctx, r.block.indexHeaderReader.LabelValues, ms)
+	postingGroups, err := matchersToPostingGroupsWithMatching(ctx, r.block.indexHeaderReader.LabelValues, r.block.indexHeaderReader.LabelValuesMatching, ms)
 	if err != nil {
 		return nil, errors.Wrap(err, "matchersToPostingGroups")
 	}
@@ -2888,7 +2888,15 @@ func checkNilPosting(name, value string, p index.Postings) index.Postings {
 	return p
 }
 
+type labelValuesMatchingFunc func(ctx context.Context, name string, match func(string) bool) ([]string, error)
+
 func matchersToPostingGroups(ctx context.Context, lvalsFn func(name string) ([]string, error), ms []*labels.Matcher) ([]*postingGroup, error) {
+	return matchersToPostingGroupsWithMatching(ctx, lvalsFn, nil, ms)
+}
+
+// matchersToPostingGroupsWithMatching is matchersToPostingGroups that uses lvalsMatchingFn, if not nil, for a label name
+// with a single matcher. A label name with several matchers loads all its values once and reuses them.
+func matchersToPostingGroupsWithMatching(ctx context.Context, lvalsFn func(name string) ([]string, error), lvalsMatchingFn labelValuesMatchingFunc, ms []*labels.Matcher) ([]*postingGroup, error) {
 	matchersMap := make(map[string]map[string]*labels.Matcher)
 	for _, m := range ms {
 		if _, ok := matchersMap[m.Name]; !ok {
@@ -2911,8 +2919,12 @@ func matchersToPostingGroups(ctx context.Context, lvalsFn func(name string) ([]s
 		matchers := make([]*labels.Matcher, 0, len(vals))
 		// Merge PostingGroups with the same matcher into 1 to
 		// avoid fetching duplicate postings.
+		matchingFn := lvalsMatchingFn
+		if len(values) > 1 {
+			matchingFn = nil
+		}
 		for _, val := range values {
-			pg, vals, err = toPostingGroup(ctx, lvalsFunc, val)
+			pg, vals, err = toPostingGroupWithMatching(ctx, lvalsFunc, matchingFn, val)
 			if err != nil {
 				return nil, errors.Wrap(err, "toPostingGroup")
 			}
@@ -2957,6 +2969,12 @@ func matchersToPostingGroups(ctx context.Context, lvalsFn func(name string) ([]s
 
 // NOTE: Derived from tsdb.postingsForMatcher. index.Merge is equivalent to map duplication.
 func toPostingGroup(ctx context.Context, lvalsFn func(name string) ([]string, error), m *labels.Matcher) (*postingGroup, []string, error) {
+	return toPostingGroupWithMatching(ctx, lvalsFn, nil, m)
+}
+
+// toPostingGroupWithMatching is toPostingGroup that, when lvalsMatchingFn is not nil, loads only the values it needs
+// instead of all values of the label. It then returns no values to reuse.
+func toPostingGroupWithMatching(ctx context.Context, lvalsFn func(name string) ([]string, error), lvalsMatchingFn labelValuesMatchingFunc, m *labels.Matcher) (*postingGroup, []string, error) {
 	// .* regexp matches any string.
 	if m.Type == labels.MatchRegexp && m.Value == ".*" {
 		return newPostingGroup(true, m.Name, nil, nil), nil, nil
@@ -2987,6 +3005,14 @@ func toPostingGroup(ctx context.Context, lvalsFn func(name string) ([]string, er
 		// Inverse of a MatchNotEqual is MatchEqual (double negation).
 		if m.Type == labels.MatchNotEqual {
 			return newPostingGroup(true, m.Name, nil, []string{m.Value}), nil, nil
+		}
+
+		if lvalsMatchingFn != nil && m.Value != "" && (m.Type != labels.MatchNotRegexp || m.Value != ".+") {
+			toRemove, err := lvalsMatchingFn(ctx, m.Name, func(v string) bool { return !m.Matches(v) })
+			if err != nil {
+				return nil, nil, err
+			}
+			return newPostingGroup(true, m.Name, nil, toRemove), nil, nil
 		}
 
 		vals, err := lvalsFn(m.Name)
@@ -3027,6 +3053,14 @@ func toPostingGroup(ctx context.Context, lvalsFn func(name string) ([]string, er
 	// Fast-path for equal matching.
 	if m.Type == labels.MatchEqual {
 		return newPostingGroup(false, m.Name, []string{m.Value}, nil), nil, nil
+	}
+
+	if lvalsMatchingFn != nil && m.Value != "" && (m.Type != labels.MatchRegexp || m.Value != ".+") {
+		toAdd, err := lvalsMatchingFn(ctx, m.Name, m.Matches)
+		if err != nil {
+			return nil, nil, err
+		}
+		return newPostingGroup(false, m.Name, toAdd, nil), nil, nil
 	}
 
 	vals, err := lvalsFn(m.Name)
