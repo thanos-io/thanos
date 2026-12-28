@@ -255,6 +255,7 @@ type ThanosLabelsRequest struct {
 	Start           int64
 	End             int64
 	Label           string
+	Limit           int
 	Path            string
 	Matchers        [][]*labels.Matcher
 	StoreMatchers   [][]*labels.Matcher
@@ -320,6 +321,7 @@ func (r *ThanosLabelsRequest) LogToSpan(sp opentracing.Span) {
 		otlog.String("start", timestamp.Time(r.GetStart()).String()),
 		otlog.String("end", timestamp.Time(r.GetEnd()).String()),
 		otlog.Bool("partial_response", r.PartialResponse),
+		otlog.Int("limit", r.Limit),
 		otlog.Object("matchers", r.Matchers),
 		otlog.Object("storeMatchers", r.StoreMatchers),
 	}
@@ -346,6 +348,7 @@ type ThanosSeriesRequest struct {
 	Path            string
 	Start           int64
 	End             int64
+	Limit           int
 	Dedup           bool
 	PartialResponse bool
 	ReplicaLabels   []string
@@ -414,6 +417,7 @@ func (r *ThanosSeriesRequest) LogToSpan(sp opentracing.Span) {
 	fields := []otlog.Field{
 		otlog.String("start", timestamp.Time(r.GetStart()).String()),
 		otlog.String("end", timestamp.Time(r.GetEnd()).String()),
+		otlog.Int("limit", r.Limit),
 		otlog.Bool("dedup", r.Dedup),
 		otlog.Bool("partial_response", r.PartialResponse),
 		otlog.Object("replicaLabels", r.ReplicaLabels),

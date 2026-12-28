@@ -126,7 +126,7 @@ func TestGenerateCacheKey(t *testing.T) {
 				Start:         0,
 				SplitInterval: time.Hour,
 			},
-			expected: "fe:::[]:3600000:0",
+			expected: "fe:::[]:0:3600000:0",
 		},
 		{
 			name: "label names, single matcher",
@@ -135,7 +135,7 @@ func TestGenerateCacheKey(t *testing.T) {
 				Matchers:      [][]*labels.Matcher{{labels.MustNewMatcher(labels.MatchEqual, "foo", "bar")}},
 				SplitInterval: time.Hour,
 			},
-			expected: `fe:::[[foo="bar"]]:3600000:0`,
+			expected: `fe:::[[foo="bar"]]:0:3600000:0`,
 		},
 		{
 			name: "label names, multiple matchers",
@@ -147,7 +147,7 @@ func TestGenerateCacheKey(t *testing.T) {
 				},
 				SplitInterval: time.Hour,
 			},
-			expected: `fe:::[[foo="bar"] [baz="qux"]]:3600000:0`,
+			expected: `fe:::[[foo="bar"] [baz="qux"]]:0:3600000:0`,
 		},
 		{
 			name: "label values, no matcher",
@@ -156,7 +156,7 @@ func TestGenerateCacheKey(t *testing.T) {
 				Label:         "up",
 				SplitInterval: time.Hour,
 			},
-			expected: "fe::up:[]:3600000:0",
+			expected: "fe::up:[]:0:3600000:0",
 		},
 		{
 			name: "label values, single matcher",
@@ -166,7 +166,7 @@ func TestGenerateCacheKey(t *testing.T) {
 				Matchers:      [][]*labels.Matcher{{labels.MustNewMatcher(labels.MatchEqual, "foo", "bar")}},
 				SplitInterval: time.Hour,
 			},
-			expected: `fe::up:[[foo="bar"]]:3600000:0`,
+			expected: `fe::up:[[foo="bar"]]:0:3600000:0`,
 		},
 		{
 			name: "label values, multiple matchers",
@@ -179,7 +179,7 @@ func TestGenerateCacheKey(t *testing.T) {
 				},
 				SplitInterval: time.Hour,
 			},
-			expected: `fe::up:[[foo="bar"] [baz="qux"]]:3600000:0`,
+			expected: `fe::up:[[foo="bar"] [baz="qux"]]:0:3600000:0`,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

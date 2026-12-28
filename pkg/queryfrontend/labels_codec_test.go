@@ -91,6 +91,45 @@ func TestLabelsCodec_DecodeRequest(t *testing.T) {
 			expectedError:   httpgrpc.Errorf(http.StatusBadRequest, "cannot parse parameter partial_response"),
 		},
 		{
+			name:            "cannot parse limit",
+			url:             "/api/v1/labels?start=123&end=456&limit=foo",
+			partialResponse: false,
+			expectedError:   httpgrpc.Errorf(http.StatusBadRequest, `cannot parse "foo" to a valid limit`),
+		},
+		{
+			name:            "negative limit",
+			url:             "/api/v1/series?start=123&end=456&limit=-1",
+			partialResponse: false,
+			expectedError:   httpgrpc.Errorf(http.StatusBadRequest, "limit must be non-negative"),
+		},
+		{
+			name:            "labels limit",
+			url:             "/api/v1/labels?start=123&end=456&limit=2",
+			partialResponse: false,
+			expectedRequest: &ThanosLabelsRequest{
+				Path:          "/api/v1/labels",
+				Start:         123000,
+				End:           456000,
+				Limit:         2,
+				Matchers:      [][]*labels.Matcher{},
+				StoreMatchers: [][]*labels.Matcher{},
+			},
+		},
+		{
+			name:            "series limit",
+			url:             "/api/v1/series?start=123&end=456&limit=2",
+			partialResponse: false,
+			expectedRequest: &ThanosSeriesRequest{
+				Path:          "/api/v1/series",
+				Start:         123000,
+				End:           456000,
+				Limit:         2,
+				Dedup:         true,
+				Matchers:      [][]*labels.Matcher{},
+				StoreMatchers: [][]*labels.Matcher{},
+			},
+		},
+		{
 			name:            "label_names partial_response default to true",
 			url:             `/api/v1/labels?start=123&end=456&match[]={foo="bar"}`,
 			partialResponse: true,
@@ -235,6 +274,16 @@ func TestLabelsCodec_EncodeRequest(t *testing.T) {
 			checkFunc: func(r *http.Request) bool {
 				return r.FormValue(start) == startTime &&
 					r.FormValue(end) == endTime &&
+					r.URL.Path == "/api/v1/labels"
+			},
+		},
+		{
+			name: "thanos labels names request with limit",
+			req:  &ThanosLabelsRequest{Start: 123000, End: 456000, Limit: 2, Path: "/api/v1/labels"},
+			checkFunc: func(r *http.Request) bool {
+				return r.FormValue(start) == startTime &&
+					r.FormValue(end) == endTime &&
+					r.FormValue("limit") == "2" &&
 					r.URL.Path == "/api/v1/labels"
 			},
 		},
@@ -414,6 +463,7 @@ func TestLabelsCodec_MergeResponse(t *testing.T) {
 	for _, tc := range []struct {
 		name             string
 		expectedError    error
+		req              queryrange.Request
 		responses        []queryrange.Response
 		expectedResponse queryrange.Response
 	}{
@@ -466,6 +516,19 @@ func TestLabelsCodec_MergeResponse(t *testing.T) {
 				Data: []string{"localhost:9090", "localhost:9091", "localhost:9092", "localhost:9093"}},
 		},
 		{
+			name: "Multiple label responses with limit",
+			req:  &ThanosLabelsRequest{Limit: 2},
+			responses: []queryrange.Response{
+				&ThanosLabelsResponse{Status: "success", Data: []string{"localhost:9090", "localhost:9091"}},
+				&ThanosLabelsResponse{Status: "success", Data: []string{"localhost:9091", "localhost:9092"}},
+			},
+			expectedResponse: &ThanosLabelsResponse{
+				Status:   "success",
+				Data:     []string{"localhost:9090", "localhost:9091"},
+				Warnings: []string{"results truncated due to limit"},
+			},
+		},
+		{
 			name: "One series response",
 			responses: []queryrange.Response{
 				&ThanosSeriesResponse{Status: "success", Data: []labelpb.ZLabelSet{{Labels: []labelpb.ZLabel{{Name: "foo", Value: "bar"}}}}},
@@ -509,11 +572,38 @@ func TestLabelsCodec_MergeResponse(t *testing.T) {
 				{Labels: []labelpb.ZLabel{{Name: "test", Value: "bbb"}, {Name: "instance", Value: "localhost:9091"}}},
 			}},
 		},
+		{
+			name: "Multiple series responses with limit",
+			req:  &ThanosSeriesRequest{Limit: 2},
+			responses: []queryrange.Response{
+				&ThanosSeriesResponse{
+					Status: "success",
+					Data: []labelpb.ZLabelSet{
+						{Labels: []labelpb.ZLabel{{Name: "foo", Value: "bar"}}},
+					},
+				},
+				&ThanosSeriesResponse{
+					Status: "success",
+					Data: []labelpb.ZLabelSet{
+						{Labels: []labelpb.ZLabel{{Name: "foo", Value: "baz"}}},
+						{Labels: []labelpb.ZLabel{{Name: "foo", Value: "qux"}}},
+					},
+				},
+			},
+			expectedResponse: &ThanosSeriesResponse{
+				Status: "success",
+				Data: []labelpb.ZLabelSet{
+					{Labels: []labelpb.ZLabel{{Name: "foo", Value: "bar"}}},
+					{Labels: []labelpb.ZLabel{{Name: "foo", Value: "baz"}}},
+				},
+				Warnings: []string{"results truncated due to limit"},
+			},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			// Default partial response value doesn't matter when encoding requests.
 			codec := NewThanosLabelsCodec(false, time.Hour*2)
-			r, err := codec.MergeResponse(nil, tc.responses...)
+			r, err := codec.MergeResponse(tc.req, tc.responses...)
 			if tc.expectedError != nil {
 				testutil.Equals(t, err, tc.expectedError)
 			} else {
