@@ -18,7 +18,7 @@ import (
 	"github.com/go-kit/log/level"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
-	"github.com/sony/gobreaker"
+	"github.com/sony/gobreaker/v2"
 	"github.com/thanos-io/thanos/pkg/clientconfig"
 	"github.com/thanos-io/thanos/pkg/discovery/dns"
 	memcacheDiscovery "github.com/thanos-io/thanos/pkg/discovery/memcache"
@@ -51,7 +51,7 @@ type memcachedClient struct {
 	addresses []string
 	provider  clientconfig.AddressProvider
 
-	cbs        map[ /*address*/ string]*gobreaker.CircuitBreaker
+	cbs        map[ /*address*/ string]*gobreaker.CircuitBreaker[net.Conn]
 	cbFailures uint
 	cbTimeout  time.Duration
 	cbInterval time.Duration
@@ -134,7 +134,7 @@ func NewMemcachedClient(cfg MemcachedClientConfig, name string, r prometheus.Reg
 		service:     cfg.Service,
 		logger:      logger,
 		provider:    addressProvider,
-		cbs:         make(map[string]*gobreaker.CircuitBreaker),
+		cbs:         make(map[string]*gobreaker.CircuitBreaker[net.Conn]),
 		cbFailures:  cfg.CBFailures,
 		cbInterval:  cfg.CBInterval,
 		cbTimeout:   cfg.CBTimeout,
@@ -181,7 +181,7 @@ func (c *memcachedClient) dialViaCircuitBreaker(network, address string, timeout
 	c.Lock()
 	cb := c.cbs[address]
 	if cb == nil {
-		cb = gobreaker.NewCircuitBreaker(gobreaker.Settings{
+		cb = gobreaker.NewCircuitBreaker[net.Conn](gobreaker.Settings{
 			Name:          c.name + ":" + address,
 			Interval:      c.cbInterval,
 			Timeout:       c.cbTimeout,
@@ -194,13 +194,9 @@ func (c *memcachedClient) dialViaCircuitBreaker(network, address string, timeout
 	}
 	c.Unlock()
 
-	conn, err := cb.Execute(func() (any, error) {
+	return cb.Execute(func() (net.Conn, error) {
 		return net.DialTimeout(network, address, timeout)
 	})
-	if err != nil {
-		return nil, err
-	}
-	return conn.(net.Conn), nil
 }
 
 func (c *memcachedClient) Set(item *memcache.Item) error {
@@ -269,7 +265,7 @@ func (c *memcachedClient) updateMemcacheServers() error {
 		// Copy across circuit-breakers for current set of addresses, thus
 		// leaving behind any for servers we won't talk to again
 		c.Lock()
-		newCBs := make(map[string]*gobreaker.CircuitBreaker, len(servers))
+		newCBs := make(map[string]*gobreaker.CircuitBreaker[net.Conn], len(servers))
 		for _, address := range servers {
 			if cb, exists := c.cbs[address]; exists {
 				newCBs[address] = cb
