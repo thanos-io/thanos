@@ -304,7 +304,7 @@ func (f *ConcurrentLister) GetActiveAndPartialBlockIDs(ctx context.Context, acti
 		})
 	}
 
-	if err = f.bkt.Iter(ctx, "", func(name string) error {
+	iterErr := f.bkt.Iter(ctx, "", func(name string) error {
 		id, ok := IsBlockDir(name)
 		if !ok {
 			return nil
@@ -315,13 +315,15 @@ func (f *ConcurrentLister) GetActiveAndPartialBlockIDs(ctx context.Context, acti
 		case metaChan <- id:
 		}
 		return nil
-	}); err != nil {
-		return nil, err
-	}
+	})
 	close(metaChan)
 
-	if err := eg.Wait(); err != nil {
-		return nil, err
+	waitErr := eg.Wait()
+	if iterErr != nil {
+		return nil, iterErr
+	}
+	if waitErr != nil {
+		return nil, waitErr
 	}
 	return partialBlocks, nil
 }
