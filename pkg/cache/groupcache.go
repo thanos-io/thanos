@@ -149,6 +149,13 @@ func NewGroupcacheWithConfig(logger log.Logger, reg prometheus.Registerer, conf 
 	}, mux)
 	r.Get(filepath.Join(basepath, conf.GroupcacheGroup, "*key"), mux.ServeHTTP)
 
+	// Callers' expected errors do not reach the getter, so mark missing objects as expected here.
+	// Only content lookups need this: they cover optional files such as deletion-mark.json.
+	var contentBucket objstore.BucketReader = bucket
+	if ib, ok := bucket.(objstore.InstrumentedBucketReader); ok {
+		contentBucket = ib.ReaderWithExpectedErrs(bucket.IsObjNotFoundErr)
+	}
+
 	galaxy := universe.NewGalaxy(conf.GroupcacheGroup, int64(conf.MaxSize), galaxycache.GetterFunc(
 		func(ctx context.Context, id string, dest galaxycache.Codec) error {
 			parsedData, err := cachekey.ParseBucketCacheKey(id)
@@ -219,7 +226,7 @@ func NewGroupcacheWithConfig(logger log.Logger, reg prometheus.Registerer, conf 
 				if contentCfg == nil {
 					panic("caching bucket layer must not call on unconfigured paths")
 				}
-				rc, err := bucket.Get(ctx, parsedData.Name)
+				rc, err := contentBucket.Get(ctx, parsedData.Name)
 				if err != nil {
 					return err
 				}

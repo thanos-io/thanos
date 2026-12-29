@@ -14,6 +14,8 @@ We use *breaking :warning:* to mark changes that are not backward compatible (re
 
 ### Fixed
 
+- [#9279](https://github.com/thanos-io/thanos/pull/9279): Store: Do not count missing `meta.json` and `deletion-mark.json` files as failures in `thanos_objstore_bucket_operation_failures_total` when groupcache is enabled.
+
 ### Changed
 
 ## [v0.43.0-rc.0](https://github.com/thanos-io/thanos/tree/release-0.43) - 2026 12 26 (in progress)
