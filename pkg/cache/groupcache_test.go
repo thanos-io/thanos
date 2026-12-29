@@ -6,6 +6,7 @@ package cache
 import (
 	"context"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"strings"
@@ -13,7 +14,9 @@ import (
 	"time"
 
 	"github.com/go-kit/log"
+	"github.com/pkg/errors"
 	"github.com/prometheus/client_golang/prometheus"
+	promtest "github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/prometheus/common/route"
 	"github.com/thanos-io/objstore"
 	galaxyhttp "github.com/vimeo/galaxycache/http"
@@ -100,6 +103,87 @@ func TestMain(m *testing.M) {
 	exitVal := m.Run()
 
 	os.Exit(exitVal)
+}
+
+type failingGetBucket struct {
+	objstore.Bucket
+}
+
+func (failingGetBucket) Get(context.Context, string) (io.ReadCloser, error) {
+	return nil, errors.New("backend unavailable")
+}
+
+func TestGroupcacheBucketFailureMetrics(t *testing.T) {
+	const name = "block/deletion-mark.json"
+
+	for _, tc := range []struct {
+		testName           string
+		bkt                objstore.Bucket
+		verb               cachekey.VerbType
+		getFailures        int
+		attributesFailures int
+	}{
+		{
+			testName: "missing content is expected",
+			bkt:      objstore.NewInMemBucket(),
+			verb:     cachekey.ContentVerb,
+		},
+		{
+			testName:    "other content errors are counted",
+			bkt:         failingGetBucket{objstore.NewInMemBucket()},
+			verb:        cachekey.ContentVerb,
+			getFailures: 1,
+		},
+		{
+			testName:           "missing attributes are counted",
+			bkt:                objstore.NewInMemBucket(),
+			verb:               cachekey.AttributesVerb,
+			attributesFailures: 1,
+		},
+	} {
+		t.Run(tc.testName, func(t *testing.T) {
+			reg := prometheus.NewRegistry()
+			matchAll := func(string) bool { return true }
+
+			cfg := NewCachingBucketConfig()
+			cfg.CacheGet("test", nil, matchAll, 1024, time.Minute, time.Minute, time.Minute)
+			cfg.CacheAttributes("test", nil, matchAll, time.Minute)
+
+			g, err := NewGroupcacheWithConfig(
+				log.NewNopLogger(),
+				reg,
+				GroupcacheConfig{
+					Peers:           []string{selfURLH1},
+					SelfURL:         selfURLH1,
+					GroupcacheGroup: groupName,
+					DNSSDResolver:   dns.MiekgdnsResolverType,
+					DNSInterval:     time.Hour,
+					MaxSize:         1024,
+				},
+				basePath,
+				route.New(),
+				objstore.WrapWithMetrics(tc.bkt, reg, "test"),
+				cfg,
+			)
+			testutil.Ok(t, err)
+
+			key := cachekey.BucketCacheKey{Verb: tc.verb, Name: name}.String()
+			testutil.Equals(t, map[string][]byte{}, g.Fetch(context.Background(), []string{key}))
+			testutil.Equals(t, int64(1), g.galaxy.Stats.BackendLoadErrors.Get())
+
+			testutil.Ok(t, promtest.GatherAndCompare(reg, strings.NewReader(fmt.Sprintf(`
+# HELP objstore_bucket_operation_failures_total Total number of operations against a bucket that failed, but were not expected to fail in certain way from caller perspective. Those errors have to be investigated.
+# TYPE objstore_bucket_operation_failures_total counter
+objstore_bucket_operation_failures_total{bucket="test",operation="attributes"} %d
+objstore_bucket_operation_failures_total{bucket="test",operation="delete"} 0
+objstore_bucket_operation_failures_total{bucket="test",operation="exists"} 0
+objstore_bucket_operation_failures_total{bucket="test",operation="get"} %d
+objstore_bucket_operation_failures_total{bucket="test",operation="get_range"} 0
+objstore_bucket_operation_failures_total{bucket="test",operation="iter"} 0
+objstore_bucket_operation_failures_total{bucket="test",operation="upload"} 0
+`, tc.attributesFailures, tc.getFailures)), "objstore_bucket_operation_failures_total"))
+		})
+	}
 }
 
 // Benchmark retrieval of one key from one groupcache node.
