@@ -10,6 +10,7 @@ import (
 	"math"
 	"math/rand"
 	"sort"
+	"sync"
 	"testing"
 
 	"github.com/cespare/xxhash/v2"
@@ -753,5 +754,89 @@ func TestTSDBStore_Series_XOR2(t *testing.T) {
 			testutil.Equals(t, chunkenc.ValNone, it.Next())
 			testutil.Ok(t, it.Err())
 		})
+	}
+}
+
+func TestTSDBStore_Series_ConcurrentSetExtLset(t *testing.T) {
+	defer custom.TolerantVerifyLeak(t)
+
+	ctx := t.Context()
+
+	db, err := e2eutil.NewTSDB()
+	defer func() { testutil.Ok(t, db.Close()) }()
+	testutil.Ok(t, err)
+
+	appender := db.Appender(ctx)
+	_, err = appender.Append(0, labels.FromStrings("__name__", "up", "a", "1"), 1, 1)
+	testutil.Ok(t, err)
+	testutil.Ok(t, appender.Commit())
+
+	lsetA := labels.FromStrings("region", "eu-west", "replica", "a")
+	lsetB := labels.FromStrings("region", "eu-west", "replica", "b")
+	tsdbStore := NewTSDBStore(nil, db, component.Rule, lsetA)
+
+	req := &storepb.SeriesRequest{
+		MinTime: 0,
+		MaxTime: 10,
+		Matchers: []storepb.LabelMatcher{
+			{Type: storepb.LabelMatcher_EQ, Name: "a", Value: "1"},
+			{Type: storepb.LabelMatcher_EQ, Name: "replica", Value: "a"},
+		},
+	}
+
+	const (
+		readers    = 4
+		iterations = 200
+	)
+
+	stopWriter := make(chan struct{})
+	var writerWG sync.WaitGroup
+	writerWG.Add(1)
+	go func() {
+		defer writerWG.Done()
+		for i := 0; ; i++ {
+			select {
+			case <-stopWriter:
+				return
+			default:
+			}
+			if i%2 == 0 {
+				tsdbStore.SetExtLset(lsetA)
+			} else {
+				tsdbStore.SetExtLset(lsetB)
+			}
+		}
+	}()
+
+	errCh := make(chan error, readers)
+	var readersWG sync.WaitGroup
+	for range readers {
+		readersWG.Add(1)
+		go func() {
+			defer readersWG.Done()
+			for range iterations {
+				srv := newStoreSeriesServer(ctx)
+				if err := tsdbStore.Series(req, srv); err != nil {
+					errCh <- err
+					return
+				}
+				for _, s := range srv.SeriesSet {
+					got := labelpb.ZLabelsToPromLabels(s.Labels)
+					if got.Get("replica") != "a" {
+						errCh <- fmt.Errorf("unexpected replica label %q in series %v", got.Get("replica"), got)
+						return
+					}
+				}
+			}
+		}()
+	}
+
+	readersWG.Wait()
+	close(stopWriter)
+	writerWG.Wait()
+	close(errCh)
+
+	for err := range errCh {
+		testutil.Ok(t, err)
 	}
 }
