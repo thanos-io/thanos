@@ -12,6 +12,8 @@ We use *breaking :warning:* to mark changes that are not backward compatible (re
 
 ### Added
 
+- [#9104](https://github.com/thanos-io/thanos/pull/9104): Receive: Add `--receive.capnproto-compression=zstd` to compress Cap'n Proto replication traffic and `--receive.capnproto-compression-concurrency` to bound the encoder memory.
+
 ### Fixed
 
 ### Changed
