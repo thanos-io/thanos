@@ -40,7 +40,7 @@ func TestShortestSeparator(t *testing.T) {
 		{prev: "abc", cur: "abc", exp: "abc"},
 		{prev: "abcd", cur: "abc", exp: "abc"},
 	} {
-		got := shortestSeparator([]byte(tc.prev), []byte(tc.cur))
+		got := string(shortestSeparator([]byte(tc.prev), []byte(tc.cur)))
 		testutil.Equals(t, tc.exp, got, "prev=%q cur=%q", tc.prev, tc.cur)
 		if tc.prev < tc.cur {
 			testutil.Assert(t, tc.prev < got && got <= tc.cur, "separator %q not in (%q, %q]", got, tc.prev, tc.cur)
@@ -134,10 +134,10 @@ func TestBinaryReader_SeparatorsMatchIndex(t *testing.T) {
 				}
 				vals, err := br.LabelValues(name)
 				testutil.Ok(t, err)
-				testutil.Equals(t, vals[0], e.offsets[0].value, "first key of %q", name)
-				testutil.Equals(t, vals[len(vals)-1], e.offsets[len(e.offsets)-1].value, "last key of %q", name)
-				for i := 1; i < len(e.offsets); i++ {
-					testutil.Assert(t, e.offsets[i-1].value < e.offsets[i].value, "keys of %q not increasing at %d", name, i)
+				testutil.Equals(t, vals[0], string(e.key(0)), "first key of %q", name)
+				testutil.Equals(t, vals[len(vals)-1], string(e.key(e.len()-1)), "last key of %q", name)
+				for i := 1; i < e.len(); i++ {
+					testutil.Assert(t, string(e.key(i-1)) < string(e.key(i)), "keys of %q not increasing at %d", name, i)
 				}
 			}
 
