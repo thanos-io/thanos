@@ -16,6 +16,8 @@ We use *breaking :warning:* to mark changes that are not backward compatible (re
 
 ### Changed
 
+- [#9280](https://github.com/thanos-io/thanos/pull/9280) Store: Keep the sampled postings offset table of index-headers in a few slices per label name instead of one string per sampled entry, reducing retained heap objects and GC work.
+
 ## [v0.43.0-rc.0](https://github.com/thanos-io/thanos/tree/release-0.43) - 2026 12 26 (in progress)
 
 ### Added

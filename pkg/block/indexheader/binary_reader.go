@@ -515,17 +515,92 @@ func (w *binaryWriter) Close() error {
 	return w.writer.Close()
 }
 
+// postingValueOffsets holds the sampled entries of one label name. Entry i has key
+// keys[ends[i-1]:ends[i]] and offset offs[i] in the postings offset table of the index-header.
+// A key is the label value or, for a sampled entry other than the first and last, the shortest
+// prefix of it that sorts after the previous value in the postings offset table.
 type postingValueOffsets struct {
-	offsets       []postingOffset
+	keys          []byte
+	ends          []uint32
+	offs          []int
 	lastValOffset int64
 }
 
-type postingOffset struct {
-	// Label value, or for a sampled entry other than a label name's first and last, the
-	// shortest prefix of it that sorts after the previous value in the postings offset table.
-	value string
-	// offset of this entry in posting offset table in index-header file.
-	tableOff int
+func (e *postingValueOffsets) len() int { return len(e.ends) }
+
+func (e *postingValueOffsets) key(i int) []byte {
+	start := uint32(0)
+	if i > 0 {
+		start = e.ends[i-1]
+	}
+	return e.keys[start:e.ends[i]]
+}
+
+func (e *postingValueOffsets) off(i int) int { return e.offs[i] }
+
+func (e *postingValueOffsets) add(key []byte, tableOff int) {
+	e.keys = append(grow(e.keys, len(key)), key...)
+	e.ends = append(grow(e.ends, 1), uint32(len(e.keys)))
+	e.offs = append(grow(e.offs, 1), tableOff)
+}
+
+// grow doubles the capacity when s cannot fit n more elements. Large slices otherwise grow
+// by 1.25x on append, which allocates about five times the final size while building.
+func grow[S ~[]E, E any](s S, n int) S {
+	if cap(s)-len(s) >= n {
+		return s
+	}
+	ns := make(S, len(s), max(2*cap(s), len(s)+n, 16))
+	copy(ns, s)
+	return ns
+}
+
+// rest returns empty entries backed by the spare capacity after e's entries.
+func (e *postingValueOffsets) rest() *postingValueOffsets {
+	return &postingValueOffsets{
+		keys: e.keys[len(e.keys):len(e.keys)],
+		ends: e.ends[len(e.ends):len(e.ends)],
+		offs: e.offs[len(e.offs):len(e.offs)],
+	}
+}
+
+// newPostingsBuffer returns empty entries with room for the samples of the postings offset
+// table at off, estimated from the entry count and length in its header. Each label name adds
+// up to two samples to entries/sampling, and the keys take about tableLen/sampling bytes; the
+// slack covers both. Entries that do not fit grow their own slices.
+func newPostingsBuffer(bs index.ByteSlice, off, sampling int) *postingValueOffsets {
+	if off < 0 || off+8 > bs.Len() {
+		return &postingValueOffsets{}
+	}
+	tableLen := int(binary.BigEndian.Uint32(bs.Range(off, off+4)))
+	entries := int(binary.BigEndian.Uint32(bs.Range(off+4, off+8)))
+	samples := entries/sampling + entries/sampling/16 + 64
+	return &postingValueOffsets{
+		keys: make([]byte, 0, min(tableLen, tableLen/sampling+tableLen/sampling/16+1024)),
+		ends: make([]uint32, 0, min(entries, samples)),
+		offs: make([]int, 0, min(entries, samples)),
+	}
+}
+
+// compactPostings copies the entries of all label names into exactly sized slices.
+func compactPostings(postings map[string]*postingValueOffsets) {
+	var numKeys, numEntries int
+	for _, e := range postings {
+		numKeys += len(e.keys)
+		numEntries += len(e.ends)
+	}
+	keys := make([]byte, 0, numKeys)
+	ends := make([]uint32, 0, numEntries)
+	offs := make([]int, 0, numEntries)
+	for _, e := range postings {
+		k, n := len(keys), len(ends)
+		keys = append(keys, e.keys...)
+		ends = append(ends, e.ends...)
+		offs = append(offs, e.offs...)
+		e.keys = keys[k:len(keys):len(keys)]
+		e.ends = ends[n:len(ends):len(ends)]
+		e.offs = offs[n:len(offs):len(offs)]
+	}
 }
 
 const valueSymbolsCacheSize = 1024
@@ -726,26 +801,29 @@ func (r *BinaryReader) init() (err error) {
 	} else {
 		lastTableOff := 0
 		valueCount := 0
+		// Label names fill one buffer in table order; each starts in the space the previous one left.
+		spare := newPostingsBuffer(r.b, int(r.toc.PostingsOffsetTable), r.postingOffsetsInMemSampling)
 
 		// For the postings offset table we keep every label name but only every nth
 		// label value (plus the first and last one), to save memory.
 		if err := index.ReadPostingsOffsetTable(r.b, r.toc.PostingsOffsetTable, func(name, value []byte, postingsOffset uint64, labelOffset int) error {
 			if _, ok := r.postings[string(name)]; !ok {
 				// Not seen before label name.
-				r.postings[string(name)] = &postingValueOffsets{}
 				if lastName != nil {
 					// Always include last value for each label name, unless it was just added in previous iteration based
 					// on valueCount.
 					if (valueCount-1)%r.postingOffsetsInMemSampling != 0 {
-						r.postings[string(lastName)].offsets = append(r.postings[string(lastName)].offsets, postingOffset{value: string(lastValue), tableOff: lastTableOff})
+						r.postings[string(lastName)].add(lastValue, lastTableOff)
 					} else {
 						// The last value was sampled as a separator. Keep it in full, as lookups and LabelValues use it as the upper bound.
 						lastValueFull(r.postings[string(lastName)], lastValue)
 					}
 					r.postings[string(lastName)].lastValOffset = int64(postingsOffset - crc32.Size)
+					spare = r.postings[string(lastName)].rest()
 					lastName = nil
 					lastValue = nil
 				}
+				r.postings[string(name)] = spare
 				valueCount = 0
 			}
 
@@ -756,16 +834,14 @@ func (r *BinaryReader) init() (err error) {
 			valueCount++
 
 			if (valueCount-1)%r.postingOffsetsInMemSampling == 0 {
-				var key string
+				key := value
 				if valueCount > 1 {
 					// No entry lies between prevValue and value, so any separator between them
 					// orders lookups exactly like value does, at a fraction of its length.
 					key = shortestSeparator(prevValue, value)
-				} else {
-					// The first value of each label name has no previous entry to separate from, so it is kept in full.
-					key = string(value)
 				}
-				r.postings[string(name)].offsets = append(r.postings[string(name)].offsets, postingOffset{value: key, tableOff: labelOffset})
+				// The first value of each label name has no previous entry to separate from, so it is kept in full.
+				r.postings[string(name)].add(key, labelOffset)
 			}
 
 			return nil
@@ -775,7 +851,7 @@ func (r *BinaryReader) init() (err error) {
 		if lastName != nil {
 			if (valueCount-1)%r.postingOffsetsInMemSampling != 0 {
 				// Always include last value for each label name if not included already based on valueCount.
-				r.postings[string(lastName)].offsets = append(r.postings[string(lastName)].offsets, postingOffset{value: string(lastValue), tableOff: lastTableOff})
+				r.postings[string(lastName)].add(lastValue, lastTableOff)
 			} else {
 				lastValueFull(r.postings[string(lastName)], lastValue)
 			}
@@ -783,12 +859,7 @@ func (r *BinaryReader) init() (err error) {
 			// In worst case we will overfetch a few bytes.
 			r.postings[string(lastName)].lastValOffset = r.indexLastPostingEnd - crc32.Size
 		}
-		// Trim any extra space in the slices.
-		for k, v := range r.postings {
-			l := make([]postingOffset, len(v.offsets))
-			copy(l, v.offsets)
-			r.postings[k].offsets = l
-		}
+		compactPostings(r.postings)
 	}
 
 	r.nameSymbols = make(map[uint32]string, len(r.postings))
@@ -811,22 +882,24 @@ func (r *BinaryReader) init() (err error) {
 // shortestSeparator returns the shortest prefix of cur that sorts after prev, so prev < sep <= cur.
 // Equality with cur is safe here: the key marks where a lookup starts scanning the table, not where
 // a range ends. Table values are sorted and unique, so prev < cur; otherwise cur is returned whole.
-func shortestSeparator(prev, cur []byte) string {
+func shortestSeparator(prev, cur []byte) []byte {
 	n := 0
 	for n < len(prev) && n < len(cur) && prev[n] == cur[n] {
 		n++
 	}
 	if n >= len(cur) {
-		return string(cur)
+		return cur
 	}
-	return string(cur[:n+1])
+	return cur[:n+1]
 }
 
 // lastValueFull replaces the last sampled entry's separator with the full value.
+// The separator is a prefix of the value and the last key in e.keys.
 func lastValueFull(e *postingValueOffsets, value []byte) {
-	last := &e.offsets[len(e.offsets)-1]
-	if len(last.value) != len(value) {
-		last.value = string(value)
+	last := e.len() - 1
+	if len(e.key(last)) != len(value) {
+		e.keys = append(e.keys[:len(e.keys)-len(e.key(last))], value...)
+		e.ends[last] = uint32(len(e.keys))
 	}
 }
 
@@ -891,7 +964,7 @@ func (r *BinaryReader) postingsOffset(name string, values ...string) ([]index.Ra
 
 	buf := 0
 	valueIndex := 0
-	for valueIndex < len(values) && values[valueIndex] < e.offsets[0].value {
+	for valueIndex < len(values) && values[valueIndex] < string(e.key(0)) {
 		// Discard values before the start.
 		rngs = append(rngs, NotFoundRange)
 		valueIndex++
@@ -901,15 +974,15 @@ func (r *BinaryReader) postingsOffset(name string, values ...string) ([]index.Ra
 	for valueIndex < len(values) {
 		wantedValue := values[valueIndex]
 
-		i := sort.Search(len(e.offsets), func(i int) bool { return e.offsets[i].value >= wantedValue })
-		if i == len(e.offsets) {
+		i := sort.Search(e.len(), func(i int) bool { return string(e.key(i)) >= wantedValue })
+		if i == e.len() {
 			// We're past the end.
 			for len(rngs) < len(values) {
 				rngs = append(rngs, NotFoundRange)
 			}
 			break
 		}
-		if i > 0 && e.offsets[i].value != wantedValue {
+		if i > 0 && string(e.key(i)) != wantedValue {
 			// Need to look from previous entry.
 			i--
 		}
@@ -917,7 +990,7 @@ func (r *BinaryReader) postingsOffset(name string, values ...string) ([]index.Ra
 		// Don't Crc32 the entire postings offset table, this is very slow
 		// so hope any issues were caught at startup.
 		d := encoding.NewDecbufAt(r.b, int(r.toc.PostingsOffsetTable), nil)
-		d.Skip(e.offsets[i].tableOff)
+		d.Skip(e.off(i))
 
 		// Iterate on the offset table.
 		newSameRngs = newSameRngs[:0]
@@ -965,16 +1038,16 @@ func (r *BinaryReader) postingsOffset(name string, values ...string) ([]index.Ra
 				wantedValue = values[valueIndex]
 				// Only do this if there is no new range added. If there is an existing
 				// range we want to continue iterating the offset table to get the end.
-				if len(newSameRngs) == 0 && i+1 < len(e.offsets) {
-					// We want to limit this loop within e.offsets[i, i+1). So when the wanted value
-					// is >= e.offsets[i+1], go out of the loop and binary search again.
-					if wantedValue >= e.offsets[i+1].value {
+				if len(newSameRngs) == 0 && i+1 < e.len() {
+					// We want to limit this loop within entries [i, i+1). So when the wanted value
+					// is >= key(i+1), go out of the loop and binary search again.
+					if wantedValue >= string(e.key(i+1)) {
 						break Iter
 					}
 				}
 			}
 
-			if i+1 == len(e.offsets) {
+			if i+1 == e.len() {
 				// No more offsets for this name.
 				// Break this loop and record lastOffset on the way for ranges we just added if any.
 				for j := range newSameRngs {
@@ -985,13 +1058,13 @@ func (r *BinaryReader) postingsOffset(name string, values ...string) ([]index.Ra
 			}
 
 			if valueIndex != len(values) {
-				if wantedValue < e.offsets[i+1].value {
+				if wantedValue < string(e.key(i+1)) {
 					// wantedValue is before the next sampled entry, let's iterate further to add those.
 					continue
 				}
-				if i+2 == len(e.offsets) || wantedValue < e.offsets[i+2].value {
+				if i+2 == e.len() || wantedValue < string(e.key(i+2)) {
 					// wantedValue is in the next sampled range. Keep iterating into it instead of
-					// searching again: e.offsets[i+1].value may be a separator shorter than the value.
+					// searching again: key(i+1) may be a separator shorter than the value.
 					i++
 					continue
 				}
@@ -1002,7 +1075,7 @@ func (r *BinaryReader) postingsOffset(name string, values ...string) ([]index.Ra
 
 			if len(newSameRngs) > 0 {
 				// We added some ranges in this iteration. Use next posting offset as the end of our ranges.
-				// We know it exists as we never go further in this loop than e.offsets[i, i+1).
+				// We know it exists as we never go further in this loop than entries [i, i+1).
 
 				skipNAndName(&d, &buf)
 				d.UvarintBytes() // Label value.
@@ -1074,14 +1147,14 @@ func (r *BinaryReader) LabelValues(name string) ([]string, error) {
 	if !ok {
 		return nil, nil
 	}
-	if len(e.offsets) == 0 {
+	if e.len() == 0 {
 		return nil, nil
 	}
-	values := make([]string, 0, len(e.offsets)*r.postingOffsetsInMemSampling)
+	values := make([]string, 0, e.len()*r.postingOffsetsInMemSampling)
 
 	d := encoding.NewDecbufAt(r.b, int(r.toc.PostingsOffsetTable), nil)
-	d.Skip(e.offsets[0].tableOff)
-	lastVal := e.offsets[len(e.offsets)-1].value
+	d.Skip(e.off(0))
+	lastVal := e.key(e.len() - 1)
 
 	skip := 0
 	for d.Err() == nil {
@@ -1097,7 +1170,7 @@ func (r *BinaryReader) LabelValues(name string) ([]string, error) {
 		}
 		s := yoloString(d.UvarintBytes()) // Label value.
 		values = append(values, s)
-		if s == lastVal {
+		if s == string(lastVal) {
 			break
 		}
 		d.Uvarint64() // Offset.

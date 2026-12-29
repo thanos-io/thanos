@@ -129,7 +129,7 @@ func TestReaders(t *testing.T) {
 					testutil.Equals(t, 8, br.symbols.Size())
 					testutil.Equals(t, 0, len(br.postingsV1))
 					testutil.Equals(t, 3, len(br.nameSymbols))
-					testutil.Equals(t, map[string]*postingValueOffsets{
+					testutil.Equals(t, map[string]*testPostingValueOffsets{
 						"": {
 							offsets:       []postingOffset{{value: "", tableOff: 4}},
 							lastValOffset: 460,
@@ -158,7 +158,7 @@ func TestReaders(t *testing.T) {
 							},
 							lastValOffset: 740,
 						},
-					}, br.postings)
+					}, expandPostings(br.postings))
 
 					vals, err := br.LabelValues("not-existing")
 					testutil.Ok(t, err)
@@ -250,6 +250,28 @@ func TestReaders(t *testing.T) {
 		})
 	}
 
+}
+
+type postingOffset struct {
+	value    string
+	tableOff int
+}
+
+type testPostingValueOffsets struct {
+	offsets       []postingOffset
+	lastValOffset int64
+}
+
+func expandPostings(postings map[string]*postingValueOffsets) map[string]*testPostingValueOffsets {
+	out := make(map[string]*testPostingValueOffsets, len(postings))
+	for n, e := range postings {
+		t := &testPostingValueOffsets{lastValOffset: e.lastValOffset}
+		for i := range e.len() {
+			t.offsets = append(t.offsets, postingOffset{value: string(e.key(i)), tableOff: e.off(i)})
+		}
+		out[n] = t
+	}
+	return out
 }
 
 func compareIndexToHeader(t *testing.T, indexByteSlice index.ByteSlice, headerReader Reader) {
