@@ -319,6 +319,7 @@ func TestReflectionV1(t *testing.T) {
 	require.Equal(t, int32(codes.NotFound), r.GetErrorResponse().GetErrorCode())
 }
 
+//nolint:staticcheck // SA1019: intentionally tests deprecated grpc_reflection_v1alpha backward compatibility.
 func TestReflectionV1Alpha(t *testing.T) {
 	conn := startReflectionTestServer(t, nil, registerAllThanosTestServices()...)
 	client := v1alphareflectionpb.NewServerReflectionClient(conn)
