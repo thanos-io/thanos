@@ -542,6 +542,63 @@ func TestValidateAndCount_Metadata(t *testing.T) {
 	}
 }
 
+func TestValidateAndCount_DuplicateGroupNames(t *testing.T) {
+	t.Run("duplicate group names in same file rejected", func(t *testing.T) {
+		yamlData := `groups:
+- name: dup
+  rules:
+  - record: rule_one
+    expr: vector(1)
+- name: dup
+  rules:
+  - record: rule_two
+    expr: vector(2)
+`
+		_, errs := ValidateAndCount(strings.NewReader(yamlData))
+		testutil.NotOk(t, errs.Err())
+		exp := `groupname: "dup" is repeated in the same file`
+		testutil.Assert(t, strings.Contains(errs.Err().Error(), exp), "expected error containing %q, got %q", exp, errs.Err().Error())
+	})
+
+	t.Run("distinct group names in same file accepted", func(t *testing.T) {
+		yamlData := `groups:
+- name: group_one
+  rules:
+  - record: rule_one
+    expr: vector(1)
+- name: group_two
+  rules:
+  - record: rule_two
+    expr: vector(2)
+`
+		n, errs := ValidateAndCount(strings.NewReader(yamlData))
+		testutil.Ok(t, errs.Err())
+		testutil.Equals(t, 2, n)
+	})
+
+	t.Run("same group name in separate files accepted", func(t *testing.T) {
+		fileOne := `groups:
+- name: shared
+  rules:
+  - record: rule_one
+    expr: vector(1)
+`
+		fileTwo := `groups:
+- name: shared
+  rules:
+  - record: rule_two
+    expr: vector(2)
+`
+		n, errs := ValidateAndCount(strings.NewReader(fileOne))
+		testutil.Ok(t, errs.Err())
+		testutil.Equals(t, 1, n)
+
+		n, errs = ValidateAndCount(strings.NewReader(fileTwo))
+		testutil.Ok(t, errs.Err())
+		testutil.Equals(t, 1, n)
+	})
+}
+
 type recordedSample struct {
 	lset labels.Labels
 	meta metadata.Metadata
