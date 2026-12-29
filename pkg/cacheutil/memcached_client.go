@@ -441,10 +441,10 @@ func (c *memcachedClient) GetMulti(ctx context.Context, keys []string) map[strin
 	if err != nil {
 		level.Warn(c.logger).Log("msg", "failed to fetch items from memcached", "numKeys", len(keys), "firstKey", keys[0], "err", err)
 
-		// In case we have both results and an error, it means some batch requests
-		// failed and other succeeded. In this case we prefer to log it and move on,
-		// given returning some results from the cache is better than returning
-		// nothing.
+		// In case we have both results and an error, it means some batch requests or
+		// memcached servers failed and others succeeded. In this case we prefer to log
+		// it and move on, given returning some results from the cache is better than
+		// returning nothing.
 		if len(batches) == 0 {
 			return nil
 		}
@@ -473,12 +473,13 @@ func (c *memcachedClient) getMultiBatched(ctx context.Context, keys []string) ([
 			defer c.getMultiGate.Done()
 		}
 
+		// The backend may return items fetched from healthy servers along with an error.
 		items, err := c.getMultiSingle(ctx, keys)
-		if err != nil {
+		if items == nil {
 			return nil, err
 		}
 
-		return []map[string]*memcache.Item{items}, nil
+		return []map[string]*memcache.Item{items}, err
 	}
 
 	// Calculate the number of expected results.
@@ -521,8 +522,8 @@ func (c *memcachedClient) getMultiBatched(ctx context.Context, keys []string) ([
 		return nil
 	})
 
-	// Wait for all batch results. In case of error, we keep
-	// track of the last error occurred.
+	// Wait for all batch results. In case of error, we keep track of the last
+	// error occurred and any items the failed batch still fetched.
 	items := make([]map[string]*memcache.Item, 0, numResults)
 	var lastErr error
 
@@ -530,10 +531,10 @@ func (c *memcachedClient) getMultiBatched(ctx context.Context, keys []string) ([
 		result := <-results
 		if result.err != nil {
 			lastErr = result.err
-			continue
 		}
-
-		items = append(items, result.items)
+		if result.items != nil {
+			items = append(items, result.items)
+		}
 	}
 
 	return items, lastErr

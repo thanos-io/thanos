@@ -449,6 +449,54 @@ func TestMemcachedClient_GetMulti(t *testing.T) {
 	}
 }
 
+func TestMemcachedClient_GetMulti_PartialResults(t *testing.T) {
+	tests := map[string]struct {
+		maxBatchSize          int
+		expectedGetMultiCount int
+	}{
+		"single batch": {
+			maxBatchSize:          0,
+			expectedGetMultiCount: 1,
+		},
+		"multiple batches": {
+			maxBatchSize:          2,
+			expectedGetMultiCount: 2,
+		},
+	}
+
+	for testName, testData := range tests {
+		t.Run(testName, func(t *testing.T) {
+			config := defaultMemcachedClientConfig
+			config.Addresses = []string{"127.0.0.1:11211"}
+			config.MaxGetMultiBatchSize = testData.maxBatchSize
+
+			backendMock := newMemcachedClientBackendMock()
+			backendMock.getMultiFailingKeys = map[string]struct{}{"key-2": {}}
+
+			client, err := prepare(config, backendMock)
+			testutil.Ok(t, err)
+			defer client.Stop()
+
+			for _, key := range []string{"key-1", "key-2", "key-3"} {
+				testutil.Ok(t, client.SetAsync(key, []byte("value-"+key), time.Second))
+			}
+			testutil.Ok(t, backendMock.waitItems(3))
+
+			hits := client.GetMulti(context.Background(), []string{"key-1", "key-2", "key-3"})
+			testutil.Equals(t, map[string][]byte{
+				"key-1": []byte("value-key-1"),
+				"key-3": []byte("value-key-3"),
+			}, hits)
+
+			backendMock.lock.Lock()
+			defer backendMock.lock.Unlock()
+			testutil.Equals(t, testData.expectedGetMultiCount, backendMock.getMultiCount)
+			testutil.Equals(t, float64(testData.expectedGetMultiCount), prom_testutil.ToFloat64(client.operations.WithLabelValues(opGetMulti)))
+			testutil.Equals(t, 1.0, prom_testutil.ToFloat64(client.failures.WithLabelValues(opGetMulti, reasonOther)))
+		})
+	}
+}
+
 func TestMemcachedClient_sortKeysByServer(t *testing.T) {
 	config := defaultMemcachedClientConfig
 	config.Addresses = []string{"127.0.0.1:11211", "127.0.0.2:11211"}
@@ -531,6 +579,8 @@ type memcachedClientBackendMock struct {
 	items          map[string]*memcache.Item
 	getMultiCount  int
 	getMultiErrors int
+	// Keys simulated to be stored on a failing memcached server.
+	getMultiFailingKeys map[string]struct{}
 
 	setCount  int
 	setErrors int
@@ -551,14 +601,19 @@ func (c *memcachedClientBackendMock) GetMulti(keys []string) (map[string]*memcac
 		return nil, errors.New("mocked GetMulti error")
 	}
 
+	var err error
 	items := make(map[string]*memcache.Item)
 	for _, key := range keys {
+		if _, ok := c.getMultiFailingKeys[key]; ok {
+			err = errors.New("mocked GetMulti server error")
+			continue
+		}
 		if item, ok := c.items[key]; ok {
 			items[key] = item
 		}
 	}
 
-	return items, nil
+	return items, err
 }
 
 func (c *memcachedClientBackendMock) Set(item *memcache.Item) error {

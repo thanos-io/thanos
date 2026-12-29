@@ -14,6 +14,8 @@ We use *breaking :warning:* to mark changes that are not backward compatible (re
 
 ### Fixed
 
+- [#9277](https://github.com/thanos-io/thanos/pull/9277): Cache: Keep items fetched from healthy memcached servers when other servers or batches fail in `GetMulti`, instead of treating all requested keys as misses.
+
 ### Changed
 
 ## [v0.43.0-rc.0](https://github.com/thanos-io/thanos/tree/release-0.43) - 2026 12 26 (in progress)
