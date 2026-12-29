@@ -14,7 +14,7 @@ We use *breaking :warning:* to mark changes that are not backward compatible (re
 
 ### Fixed
 
-- [#XXXX](https://github.com/thanos-io/thanos/pull/XXXX): Query-Frontend: Fix range queries losing samples when a cached response is merged with an earlier one and the first series starts where the cached response starts.
+- [#9278](https://github.com/thanos-io/thanos/pull/9278): Query-Frontend: Fix range queries losing samples when a cached response is merged with an earlier one and the first series starts where the cached response starts.
 
 ### Changed
 
