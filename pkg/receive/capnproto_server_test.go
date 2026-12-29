@@ -44,7 +44,7 @@ func TestCapNProtoServer_WriteGate(t *testing.T) {
 			families, err := reg.Gather()
 			require.NoError(t, err)
 			for _, family := range families {
-				if family.GetName() == "thanos_receive_write_request_concurrent_gate_write_requests_duration_seconds" {
+				if family.GetName() == "thanos_receive_replication_concurrent_gate_write_requests_duration_seconds" {
 					return family.GetMetric()[0].GetHistogram().GetSampleCount()
 				}
 			}
@@ -72,8 +72,17 @@ func TestCapNProtoServer_WriteGate(t *testing.T) {
 		_, err = client.RemoteWrite(context.Background(), &storepb.WriteRequest{Tenant: "default"})
 		require.NoError(t, err)
 
+		// Client requests hold their gate while waiting for other Receivers. They must not block
+		// replication writes, otherwise Receivers replicating to each other deadlock.
 		require.NoError(t, limiter.WriteGate().Start(context.Background()))
-		require.Equal(t, uint64(2), finishedGateWaits())
+		clientGateCtx, clientGateCancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+		defer clientGateCancel()
+		_, err = client.RemoteWrite(clientGateCtx, &storepb.WriteRequest{Tenant: "default"})
+		require.NoError(t, err)
+		limiter.WriteGate().Done()
+
+		require.NoError(t, limiter.ReplicationWriteGate().Start(context.Background()))
+		require.Equal(t, uint64(3), finishedGateWaits())
 
 		ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
 		defer cancel()
@@ -82,8 +91,8 @@ func TestCapNProtoServer_WriteGate(t *testing.T) {
 
 		// The server-side wait must end on cancellation, while the gate is still held.
 		synctest.Wait()
-		require.Equal(t, uint64(3), finishedGateWaits())
-		limiter.WriteGate().Done()
+		require.Equal(t, uint64(4), finishedGateWaits())
+		limiter.ReplicationWriteGate().Done()
 
 		_, err = client.RemoteWrite(context.Background(), &storepb.WriteRequest{Tenant: "default"})
 		require.NoError(t, err)

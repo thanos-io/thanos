@@ -1,5 +1,5 @@
 # By default we pin to amd64 sha. Use make docker to automatically adjust for arm64 versions.
-ARG BASE_DOCKER_SHA="848b075770d73658e0786d4923e1f247335b3e99837170395da8b2a4141ba5c2"
+ARG BASE_DOCKER_SHA="d0da3f8069b7b9e662d6df34f6e6a93ae30a03310869c2c8650c0acda1867554"
 
 FROM quay.io/prometheus/busybox@sha256:${BASE_DOCKER_SHA}
 LABEL maintainer="The Thanos Authors"
