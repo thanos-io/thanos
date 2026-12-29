@@ -259,6 +259,72 @@ func makeHistWithHint(i int64, hint histogram.CounterResetHint) *histogram.Histo
 	return h
 }
 
+func TestChunkSeriesIterator_HistogramST(t *testing.T) {
+	const startTimestamp int64 = 1000
+	const sampleTimestamp int64 = 2000
+
+	iterator := func(encoding storepb.Chunk_Encoding, chunk chunkenc.Chunk) chunkenc.Iterator {
+		series := newChunkSeries(labels.FromStrings("__name__", "request_duration_seconds"), []storepb.AggrChunk{{
+			MinTime: sampleTimestamp,
+			MaxTime: sampleTimestamp,
+			Raw:     &storepb.Chunk{Type: encoding, Data: chunk.Bytes()},
+		}}, startTimestamp, sampleTimestamp, []storepb.Aggr{storepb.Aggr_SUM, storepb.Aggr_COUNT})
+		return series.Iterator(nil)
+	}
+
+	t.Run("integer", func(t *testing.T) {
+		c := chunkenc.NewHistogramSTChunk()
+		app, err := c.Appender()
+		require.NoError(t, err)
+		want := &histogram.Histogram{
+			Count:           2,
+			Sum:             3,
+			PositiveSpans:   []histogram.Span{{Offset: 1, Length: 1}},
+			PositiveBuckets: []int64{2},
+		}
+		_, _, _, err = app.AppendHistogram(nil, startTimestamp, sampleTimestamp, want, false)
+		require.NoError(t, err)
+
+		it := iterator(storepb.Chunk_HISTOGRAM_ST, c)
+		require.Equal(t, chunkenc.ValHistogram, it.Next())
+		ts, got := it.AtHistogram(nil)
+		require.Equal(t, sampleTimestamp, ts)
+		require.Equal(t, startTimestamp, it.AtST())
+		require.Equal(t, want.Count, got.Count)
+		require.Equal(t, want.Sum, got.Sum)
+		require.Equal(t, want.PositiveSpans, got.PositiveSpans)
+		require.Equal(t, want.PositiveBuckets, got.PositiveBuckets)
+		require.Equal(t, chunkenc.ValNone, it.Next())
+		require.NoError(t, it.Err())
+	})
+
+	t.Run("float", func(t *testing.T) {
+		c := chunkenc.NewFloatHistogramSTChunk()
+		app, err := c.Appender()
+		require.NoError(t, err)
+		want := &histogram.FloatHistogram{
+			Count:           2.5,
+			Sum:             3.75,
+			PositiveSpans:   []histogram.Span{{Offset: 1, Length: 1}},
+			PositiveBuckets: []float64{2.5},
+		}
+		_, _, _, err = app.AppendFloatHistogram(nil, startTimestamp, sampleTimestamp, want, false)
+		require.NoError(t, err)
+
+		it := iterator(storepb.Chunk_FLOAT_HISTOGRAM_ST, c)
+		require.Equal(t, chunkenc.ValFloatHistogram, it.Next())
+		ts, got := it.AtFloatHistogram(nil)
+		require.Equal(t, sampleTimestamp, ts)
+		require.Equal(t, startTimestamp, it.AtST())
+		require.Equal(t, want.Count, got.Count)
+		require.Equal(t, want.Sum, got.Sum)
+		require.Equal(t, want.PositiveSpans, got.PositiveSpans)
+		require.Equal(t, want.PositiveBuckets, got.PositiveBuckets)
+		require.Equal(t, chunkenc.ValNone, it.Next())
+		require.NoError(t, it.Err())
+	})
+}
+
 func TestChunkSeriesIterator_XOR2(t *testing.T) {
 	t.Parallel()
 
@@ -489,6 +555,8 @@ func TestChunkSeriesIterator_XOR2(t *testing.T) {
 		}{
 			{name: "unknown_encoding", chunk: &storepb.Chunk{Type: storepb.Chunk_Encoding(99), Data: []byte{0, 1, 2}}},
 			{name: "truncated_xor2", chunk: &storepb.Chunk{Type: storepb.Chunk_XOR2, Data: []byte{0, 1}}},
+			{name: "truncated_histogram_st", chunk: &storepb.Chunk{Type: storepb.Chunk_HISTOGRAM_ST, Data: []byte{0, 1}}},
+			{name: "truncated_float_histogram_st", chunk: &storepb.Chunk{Type: storepb.Chunk_FLOAT_HISTOGRAM_ST, Data: []byte{0, 1}}},
 			{name: "truncated_xor", chunk: &storepb.Chunk{Type: storepb.Chunk_XOR, Data: []byte{0}}},
 		} {
 			t.Run(tc.name, func(t *testing.T) {

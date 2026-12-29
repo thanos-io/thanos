@@ -136,10 +136,10 @@ func selectChunkSeriesSet(ctx context.Context, sortSeries bool, hints *storage.S
 	}
 
 	if sharded {
-		postings = ir.ShardedPostings(postings, hints.ShardIndex, hints.ShardCount)
+		postings = ir.ShardedPostings(ctx, postings, hints.ShardIndex, hints.ShardCount)
 	}
 	if sortSeries {
-		postings = ir.SortedPostings(postings)
+		postings = ir.SortedPostings(ctx, postings)
 	}
 	return prom_tsdb.NewBlockChunkSeriesSet(blockID, ir, chunks, tombstones, postings, mint, maxt, disableTrimming)
 }

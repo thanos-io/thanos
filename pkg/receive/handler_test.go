@@ -246,16 +246,7 @@ type localTestWriter struct {
 func (w *localTestWriter) Close() error { return nil }
 
 func (w *localTestWriter) RemoteWrite(ctx context.Context, in *storepb.WriteRequest, _ ...grpc.CallOption) (*storepb.WriteResponse, error) {
-	if len(in.TimeseriesTenantData) == 0 {
-		panic("BUG: localTestWriter.RemoteWrite called without TimeseriesTenantData")
-	}
-
-	for _, ts := range in.TimeseriesTenantData {
-		if err := w.h.writer.Write(ctx, ts.Tenant, ts.Timeseries); err != nil {
-			return nil, errors.Wrap(err, "writing locally")
-		}
-	}
-	return &storepb.WriteResponse{}, nil
+	return (&localAsyncWriter{w: w.h.writer}).RemoteWrite(ctx, in)
 }
 
 func newTestHandlerHashring(

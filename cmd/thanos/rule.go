@@ -6,8 +6,8 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
-	"html/template"
 	"math/rand"
 	"net/http"
 	"net/url"
@@ -122,11 +122,14 @@ type ruleConfig struct {
 
 const (
 	metadataWALRecordsFeature = "metadata-wal-records"
+	stStorageFeature          = "st-storage"
 	typeAndUnitLabelsFeature  = "type-and-unit-labels"
 )
 
 type Expression struct {
-	Expr string
+	Expr    string
+	RawExpr string
+	FiredAt time.Time
 }
 
 func (rc *ruleConfig) registerFlag(cmd extkingpin.FlagClause) {
@@ -169,7 +172,7 @@ func registerRule(app *extkingpin.App) {
 		Default("1h").DurationVar(&conf.outageTolerance)
 	cmd.Flag("for-grace-period", "Minimum duration between alert and restored \"for\" state. This is maintained only for alerts with configured \"for\" time greater than grace period.").
 		Default("10m").DurationVar(&conf.forGracePeriod)
-	cmd.Flag("restore-ignored-label", "Label names to be ignored when restoring alerts from the remote storage. This is only used in stateless mode.").
+	cmd.Flag("restore-ignored-label", "Label names to be ignored when restoring alerts from the remote storage. Labels explicitly required by the alert state query matchers (for example, static labels defined on the alerting rule) are kept. This is only used in stateless mode.").
 		StringsVar(&conf.ignoredLabelNames)
 	cmd.Flag("rule-concurrent-evaluation", "How many rules can be evaluated concurrently. Default is 1.").Default("1").Int64Var(&conf.ruleConcurrentEval)
 	cmd.Flag("rule-queue-capacity", "The capacity of the queue for pending Alertmanager notifications. Default is 10000").Default("10000").Hidden().IntVar(&conf.ruleQueueCapacity)
@@ -178,7 +181,7 @@ func registerRule(app *extkingpin.App) {
 		PlaceHolder("<endpoint>").StringsVar(&conf.grpcQueryEndpoints)
 
 	cmd.Flag("query.enable-x-functions", "Whether to enable extended rate functions (xrate, xincrease and xdelta). Only has effect when used with Thanos engine.").Default("false").BoolVar(&conf.extendedFunctionsEnabled)
-	cmd.Flag("enable-feature", "Comma separated feature names to enable. Valid options for now: promql-experimental-functions (enables promql experimental functions for ruler), metadata-wal-records (enables metadata WAL records in stateless ruler for Remote Write 2.0), type-and-unit-labels (enables metric type and unit labels __type__ and __unit__ in ruler)").Default("").StringsVar(&conf.EnableFeatures)
+	cmd.Flag("enable-feature", "Comma separated feature names to enable. Valid options for now: promql-experimental-functions (enables promql experimental functions for ruler), metadata-wal-records (enables metadata WAL records in stateless ruler for Remote Write 2.0), st-storage (enables start timestamp WAL storage in stateless ruler for Remote Write 2.0 stateless-st mode), type-and-unit-labels (enables metric type and unit labels __type__ and __unit__ in ruler)").Default("").StringsVar(&conf.EnableFeatures)
 
 	cmd.Flag("tsdb.enable-native-histograms",
 		"(Deprecated) Enables the ingestion of native histograms. This flag is a no-op now and will be removed in the future. Native histogram ingestion is always enabled.").
@@ -225,6 +228,7 @@ func registerRule(app *extkingpin.App) {
 			WALCompression:           compressutil.ParseCompressionType(*walCompression, compression.Snappy),
 			NoLockfile:               *noLockFile,
 			EnableMetadataWALRecords: hasFeature(conf.EnableFeatures, metadataWALRecordsFeature),
+			EnableSTStorage:          hasFeature(conf.EnableFeatures, stStorageFeature),
 		}
 
 		// Parse and check query configuration.
@@ -394,7 +398,8 @@ func runRule(
 		queryCfg = append(queryCfg, grpcQueryCfg...)
 	}
 
-	if err := validateTemplate(*conf.alertmgr.alertSourceTemplate); err != nil {
+	alertQueryTemplate, err := parseAlertQueryTemplate(*conf.alertmgr.alertSourceTemplate)
+	if err != nil {
 		return errors.Wrap(err, "invalid alert source template")
 	}
 
@@ -494,6 +499,7 @@ func runRule(
 	}
 
 	enableMetadataWALRecords := hasFeature(conf.EnableFeatures, metadataWALRecordsFeature)
+	enableSTStorage := hasFeature(conf.EnableFeatures, stStorageFeature)
 	enableTypeAndUnitLabels := hasFeature(conf.EnableFeatures, typeAndUnitLabelsFeature)
 
 	if len(rwCfgYAML) > 0 {
@@ -517,7 +523,7 @@ func runRule(
 		// Use a separate queryable to restore the ALERTS firing states.
 		// We cannot use remoteStore directly because it uses remote read for
 		// query. However, remote read is not implemented in Thanos Receiver.
-		queryable = thanosrules.NewPromClientsQueryable(logger, queryClients, promClients, conf.query.httpMethod, conf.query.step, conf.ignoredLabelNames)
+		queryable = thanosrules.NewPromClientsQueryable(logger, queryClients, promClients, conf.query.httpMethod, conf.query.step, conf.ignoredLabelNames, conf.query.doNotAddThanosParams)
 	} else {
 		tsdbDB, err = tsdb.Open(conf.dataDir, logutil.GoKitLogToSlog(log.With(logger, "component", "tsdb")), reg, tsdbOpts, nil)
 		if err != nil {
@@ -615,6 +621,13 @@ func runRule(
 				level.Warn(logger).Log("msg", "Metadata WAL records feature has no effect without --remote-write.config* (stateless mode).", "option", metadataWALRecordsFeature)
 			}
 		}
+		if enableSTStorage {
+			if len(rwCfgYAML) > 0 {
+				level.Info(logger).Log("msg", "Start timestamp WAL storage enabled.", "option", stStorageFeature)
+			} else {
+				level.Warn(logger).Log("msg", "Start timestamp WAL storage feature has no effect without --remote-write.config* (stateless mode).", "option", stStorageFeature)
+			}
+		}
 		if enableTypeAndUnitLabels {
 			level.Info(logger).Log("msg", "Type and unit labels enabled.", "option", typeAndUnitLabelsFeature)
 		}
@@ -627,7 +640,7 @@ func runRule(
 				if alrt.State == rules.StatePending {
 					continue
 				}
-				expressionURL, err := tableLinkForExpression(*conf.alertmgr.alertSourceTemplate, expr)
+				expressionURL, err := executeAlertQueryTemplate(alertQueryTemplate, expr, alrt.FiredAt)
 				if err != nil {
 					level.Warn(logger).Log("msg", "failed to generate link for expression", "expr", expr, "err", err)
 				}
@@ -1133,34 +1146,48 @@ func reloadRules(logger log.Logger,
 	return errs.Err()
 }
 
-func tableLinkForExpression(tmpl string, expr string) (string, error) {
-	// template example: "/graph?g0.expr={{.Expr}}&g0.tab=1"
-	escapedExpression := url.QueryEscape(expr)
+var alertQueryTemplateFuncs = texttemplate.FuncMap{
+	"toJson": func(v any) (string, error) {
+		// Avoid json.Marshal HTML-escaping <, >, and & as \u003c/\u003e/\u0026 in PromQL URL templates.
+		var buf bytes.Buffer
+		enc := json.NewEncoder(&buf)
+		enc.SetEscapeHTML(false)
+		if err := enc.Encode(v); err != nil {
+			return "", err
+		}
+		return strings.TrimSuffix(buf.String(), "\n"), nil
+	},
+	"addDuration": func(t time.Time, d string) (time.Time, error) {
+		dur, err := time.ParseDuration(d)
+		if err != nil {
+			return time.Time{}, err
+		}
+		return t.Add(dur), nil
+	},
+}
 
-	escapedExpr := Expression{Expr: escapedExpression}
-	t, err := texttemplate.New("url").Parse(tmpl)
+func parseAlertQueryTemplate(tmplStr string) (*texttemplate.Template, error) {
+	tmpl, err := texttemplate.New("url").Funcs(alertQueryTemplateFuncs).Parse(tmplStr)
 	if err != nil {
-		return "", errors.Wrap(err, "failed to parse template")
+		return nil, fmt.Errorf("failed to parse the template: %w", err)
 	}
+	if _, err := executeAlertQueryTemplate(tmpl, "test_expr", time.Unix(0, 0).UTC()); err != nil {
+		return nil, fmt.Errorf("failed to execute the template: %w", err)
+	}
+	return tmpl, nil
+}
 
+func executeAlertQueryTemplate(tmpl *texttemplate.Template, expr string, firedAt time.Time) (string, error) {
+	data := Expression{
+		Expr:    url.QueryEscape(expr),
+		RawExpr: expr,
+		FiredAt: firedAt,
+	}
 	var buf bytes.Buffer
-	if err := t.Execute(&buf, escapedExpr); err != nil {
+	if err := tmpl.Execute(&buf, data); err != nil {
 		return "", errors.Wrap(err, "failed to execute template")
 	}
 	return buf.String(), nil
-}
-
-func validateTemplate(tmplStr string) error {
-	tmpl, err := template.New("test").Parse(tmplStr)
-	if err != nil {
-		return fmt.Errorf("failed to parse the template: %w", err)
-	}
-	var buf bytes.Buffer
-	err = tmpl.Execute(&buf, Expression{Expr: "test_expr"})
-	if err != nil {
-		return fmt.Errorf("failed to execute the template: %w", err)
-	}
-	return nil
 }
 
 // Filter out PromQL related warnings from warning response and keep store related warnings only.
@@ -1260,7 +1287,7 @@ func openStatelessRuleStorage(
 	// flushDeadline is set to 1m, but it is for metadata watcher only so not used here.
 	remoteStore := remote.NewStorage(slogger, reg, func() (int64, error) {
 		return 0, nil
-	}, dataDir, 1*time.Minute, &readyScrapeManager{}, enableTypeAndUnitLabels, agentOpts.EnableMetadataWALRecords, false)
+	}, dataDir, 1*time.Minute, &readyScrapeManager{}, enableTypeAndUnitLabels, agentOpts.EnableMetadataWALRecords, agentOpts.EnableSTStorage, false)
 
 	// Open the agent WAL before applying remote storage config so that the initial
 	// WAL segment exists when QueueManager starts its WAL watcher.

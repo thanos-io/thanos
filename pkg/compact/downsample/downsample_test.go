@@ -2341,7 +2341,7 @@ func (b *memBlock) Symbols() index.StringIter {
 	return index.NewStringListIter(res)
 }
 
-func (b *memBlock) SortedPostings(p index.Postings) index.Postings {
+func (b *memBlock) SortedPostings(_ context.Context, p index.Postings) index.Postings {
 	return p
 }
 

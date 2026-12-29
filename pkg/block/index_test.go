@@ -78,7 +78,7 @@ func TestRewrite(t *testing.T) {
 	all, err := ir2.Postings(ctx, key, value)
 	testutil.Ok(t, err)
 
-	for p := ir2.SortedPostings(all); p.Next(); {
+	for p := ir2.SortedPostings(ctx, all); p.Next(); {
 		var builder labels.ScratchBuilder
 		var chks []chunks.Meta
 
