@@ -14,6 +14,8 @@ We use *breaking :warning:* to mark changes that are not backward compatible (re
 
 ### Fixed
 
+- [#9191](https://github.com/thanos-io/thanos/pull/9191): Query: Fix deduplicated `rate()`/`increase()` returning huge values when HA replicas cut their chunks one sample apart inside the query window.
+
 ### Changed
 
 ## [v0.43.0-rc.0](https://github.com/thanos-io/thanos/tree/release-0.43) - 2026 12 26 (in progress)
