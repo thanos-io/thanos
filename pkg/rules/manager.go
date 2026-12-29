@@ -248,8 +248,7 @@ func (g configRuleAdapter) MarshalYAML() (any, error) {
 }
 
 // TODO(bwplotka): Replace this with upstream implementation after https://github.com/prometheus/prometheus/issues/7128 is fixed.
-func (g configRuleAdapter) validate() (errs []error) {
-	set := map[string]struct{}{}
+func (g configRuleAdapter) validate(set map[string]struct{}) (errs []error) {
 	if g.group.Name == "" {
 		errs = append(errs, errors.New("Groupname should not be empty"))
 	}
@@ -299,8 +298,9 @@ func ValidateAndCount(group io.Reader) (numRules int, errs errutil.MultiError) {
 		return 0, errs
 	}
 
+	set := map[string]struct{}{}
 	for _, g := range rgs.Groups {
-		if err := g.validate(); err != nil {
+		if err := g.validate(set); err != nil {
 			for _, e := range err {
 				errs.Add(e)
 			}
