@@ -3,6 +3,9 @@ ARG BASE_DOCKER_SHA="d0da3f8069b7b9e662d6df34f6e6a93ae30a03310869c2c8650c0acda18
 FROM quay.io/prometheus/busybox@sha256:${BASE_DOCKER_SHA}
 LABEL maintainer="The Thanos Authors"
 LABEL org.opencontainers.image.source="https://github.com/thanos-io/thanos"
+ARG BASE_DOCKER_SHA
+LABEL org.opencontainers.image.base.name="quay.io/prometheus/busybox:latest"
+LABEL org.opencontainers.image.base.digest="sha256:${BASE_DOCKER_SHA}"
 
 RUN adduser \
     -D `#Dont assign a password` \

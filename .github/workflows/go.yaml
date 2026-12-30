@@ -106,6 +106,16 @@ jobs:
       - name: Cross build check
         run: make crossbuild
 
+      # The release images are only built on main and tags (CircleCI), so build and test them here as well.
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+
+      - name: Build and test busybox images
+        run: make docker-build docker-test
+
+      - name: Build and test distroless images
+        run: make docker-build docker-test DOCKER_IMAGE_VARIANT=distroless
+
   build-stringlabels:
     runs-on: ubuntu-latest
     name: Go build with -tags=stringlabels

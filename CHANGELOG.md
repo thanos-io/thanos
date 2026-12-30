@@ -12,6 +12,8 @@ We use *breaking :warning:* to mark changes that are not backward compatible (re
 
 ### Added
 
+- [#9154](https://github.com/thanos-io/thanos/pull/9154): Docker: Publish distroless container images (based on `gcr.io/distroless/static-debian13:nonroot`) for all architectures with a `-distroless` tag suffix. The existing busybox-based images are unchanged.
+
 ### Fixed
 
 ### Changed
