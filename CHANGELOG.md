@@ -38,6 +38,7 @@ We use *breaking :warning:* to mark changes that are not backward compatible (re
 
 ### Fixed
 
+- [#9202](https://github.com/thanos-io/thanos/pull/9202): Query: Return an empty array instead of `null` from `/api/v1/alerts` when no alerts are active, and share the `rulespb.Alerts` response type with the Rule API so the two endpoints cannot drift.
 - [#7092](https://github.com/thanos-io/thanos/pull/7092): Query: Preserve native histogram counter resets during penalty deduplication, so `rate`/`increase` no longer return wrong results after switching replicas.
 - [#9021](https://github.com/thanos-io/thanos/pull/9021): Query: Apply counter adjustment during deduplication for `xrate` and `xincrease`, which avoids false counter resets when switching replicas.
 - [#9028](https://github.com/thanos-io/thanos/pull/9028): Query: Return the right sample type when a series changes between floats and histograms at the start of the query range.
