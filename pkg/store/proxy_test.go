@@ -1542,6 +1542,59 @@ func TestProxyStore_LabelValues(t *testing.T) {
 			expectedValues:      []string{"1", "2"},
 			expectedWarningsLen: 1,
 		},
+		{
+			title: "no storeAPI available",
+			req: &storepb.LabelValuesRequest{
+				Label:                   "a",
+				PartialResponseStrategy: storepb.PartialResponseStrategy_WARN,
+				Start:                   timestamp.FromTime(minTime),
+				End:                     timestamp.FromTime(maxTime),
+			},
+			expectedValues:      nil,
+			expectedWarningsLen: 0,
+		},
+		{
+			title: "no storeAPI available with partial response disabled",
+			req: &storepb.LabelValuesRequest{
+				Label:                   "a",
+				PartialResponseDisabled: true,
+				Start:                   timestamp.FromTime(minTime),
+				End:                     timestamp.FromTime(maxTime),
+			},
+			expectedErr: ErrorNoStoresAvailable,
+		},
+		{
+			title: "no storeAPI available with abort partial response strategy",
+			req: &storepb.LabelValuesRequest{
+				Label:                   "a",
+				PartialResponseStrategy: storepb.PartialResponseStrategy_ABORT,
+				Start:                   timestamp.FromTime(minTime),
+				End:                     timestamp.FromTime(maxTime),
+			},
+			expectedErr: ErrorNoStoresAvailable,
+		},
+		{
+			title: "stores filtered by time range with abort partial response strategy",
+			storeAPIs: []Client{
+				&storetestutil.TestClient{
+					StoreClient: &mockedStoreAPI{
+						RespLabelValues: &storepb.LabelValuesResponse{
+							Values: []string{"1", "2"},
+						},
+					},
+					MinTime: timestamp.FromTime(time.Now().Add(-4 * time.Hour)),
+					MaxTime: timestamp.FromTime(time.Now().Add(-3 * time.Hour)),
+				},
+			},
+			req: &storepb.LabelValuesRequest{
+				Label:                   "a",
+				PartialResponseStrategy: storepb.PartialResponseStrategy_ABORT,
+				Start:                   timestamp.FromTime(time.Now().Add(-1 * time.Minute)),
+				End:                     timestamp.FromTime(time.Now()),
+			},
+			expectedValues:      nil,
+			expectedWarningsLen: 0,
+		},
 	} {
 		if ok := t.Run(tc.title, func(t *testing.T) {
 			q := NewProxyStore(
@@ -1562,7 +1615,9 @@ func TestProxyStore_LabelValues(t *testing.T) {
 				return
 			}
 			testutil.Ok(t, err)
-			testutil.Assert(t, proto.Equal(tc.req, m1.LastLabelValuesReq), "request was not proxied properly to underlying storeAPI: %s vs %s", tc.req, m1.LastLabelValuesReq)
+			if len(tc.expectedValues) > 0 {
+				testutil.Assert(t, proto.Equal(tc.req, m1.LastLabelValuesReq), "request was not proxied properly to underlying storeAPI: %s vs %s", tc.req, m1.LastLabelValuesReq)
+			}
 
 			testutil.Equals(t, tc.expectedValues, resp.Values)
 			testutil.Equals(t, tc.expectedWarningsLen, len(resp.Warnings), "got %v", resp.Warnings)
@@ -1757,6 +1812,55 @@ func TestProxyStore_LabelNames(t *testing.T) {
 				Limit:                   2,
 			},
 			expectedNames:       []string{"a", "b"},
+			expectedWarningsLen: 0,
+		},
+		{
+			title: "no storeAPI available",
+			req: &storepb.LabelNamesRequest{
+				Start:                   timestamp.FromTime(minTime),
+				End:                     timestamp.FromTime(maxTime),
+				PartialResponseStrategy: storepb.PartialResponseStrategy_WARN,
+			},
+			expectedNames:       nil,
+			expectedWarningsLen: 0,
+		},
+		{
+			title: "no storeAPI available with partial response disabled",
+			req: &storepb.LabelNamesRequest{
+				Start:                   timestamp.FromTime(minTime),
+				End:                     timestamp.FromTime(maxTime),
+				PartialResponseDisabled: true,
+			},
+			expectedErr: ErrorNoStoresAvailable,
+		},
+		{
+			title: "no storeAPI available with abort partial response strategy",
+			req: &storepb.LabelNamesRequest{
+				Start:                   timestamp.FromTime(minTime),
+				End:                     timestamp.FromTime(maxTime),
+				PartialResponseStrategy: storepb.PartialResponseStrategy_ABORT,
+			},
+			expectedErr: ErrorNoStoresAvailable,
+		},
+		{
+			title: "stores filtered by time range with abort partial response strategy",
+			storeAPIs: []Client{
+				&storetestutil.TestClient{
+					StoreClient: &mockedStoreAPI{
+						RespLabelNames: &storepb.LabelNamesResponse{
+							Names: []string{"a", "b"},
+						},
+					},
+					MinTime: timestamp.FromTime(time.Now().Add(-4 * time.Hour)),
+					MaxTime: timestamp.FromTime(time.Now().Add(-3 * time.Hour)),
+				},
+			},
+			req: &storepb.LabelNamesRequest{
+				Start:                   timestamp.FromTime(time.Now().Add(-1 * time.Minute)),
+				End:                     timestamp.FromTime(time.Now()),
+				PartialResponseStrategy: storepb.PartialResponseStrategy_ABORT,
+			},
+			expectedNames:       nil,
 			expectedWarningsLen: 0,
 		},
 	} {
