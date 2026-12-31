@@ -55,4 +55,10 @@ func TestTimeOrDurationValue(t *testing.T) {
 		testutil.Assert(t, minTime.PrometheusTimestamp() > prevTime, "minTime prometheus timestamp is less than time now - 15s.")
 		testutil.Assert(t, minTime.PrometheusTimestamp() < afterTime, "minTime prometheus timestamp is more than time now.")
 	})
+
+	t.Run("empty", func(t *testing.T) {
+		var v model.TimeOrDurationValue
+		err := v.Set("")
+		testutil.NotOk(t, err)
+	})
 }
