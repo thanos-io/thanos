@@ -14,6 +14,8 @@ We use *breaking :warning:* to mark changes that are not backward compatible (re
 
 ### Fixed
 
+- [#9285](https://github.com/thanos-io/thanos/pull/9285): *: Return a parse error instead of panicking when a `TimeOrDuration` flag (such as `--min-time`) is given an empty value.
+
 ### Changed
 
 ## [v0.43.0-rc.0](https://github.com/thanos-io/thanos/tree/release-0.43) - 2026 12 26 (in progress)
