@@ -41,3 +41,13 @@ func TestParseFlagLabels(t *testing.T) {
 		})
 	}
 }
+
+func TestParseFlagLabelsEmptySegments(t *testing.T) {
+	got := ParseFlagLabels([]string{",a,,b,", ","})
+	if len(got) != 2 || got[0] != "a" || got[1] != "b" {
+		t.Fatalf("got %v, want [a b]", got)
+	}
+	if gotEmpty := ParseFlagLabels([]string{",,,"}); len(gotEmpty) != 0 {
+		t.Fatalf("got %v, want empty slice", gotEmpty)
+	}
+}
