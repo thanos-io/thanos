@@ -29,7 +29,7 @@ func (tdv *TimeOrDurationValue) Set(s string) error {
 
 	// error parsing time, let's try duration.
 	var minus bool
-	if s[0] == '-' {
+	if len(s) > 0 && s[0] == '-' {
 		minus = true
 		s = s[1:]
 	}
