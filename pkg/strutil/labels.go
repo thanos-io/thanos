@@ -15,10 +15,12 @@ import (
 func ParseFlagLabels(f []string) []string {
 	var result []string
 	for _, l := range f {
-		if l == "" {
-			continue
+		for _, part := range strings.Split(l, ",") {
+			if part == "" {
+				continue
+			}
+			result = append(result, part)
 		}
-		result = append(result, strings.Split(l, ",")...)
 	}
 	slices.Sort(result)
 	return slices.Compact(result)
