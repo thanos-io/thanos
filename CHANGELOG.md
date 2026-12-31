@@ -14,6 +14,8 @@ We use *breaking :warning:* to mark changes that are not backward compatible (re
 
 ### Fixed
 
+- Compact: Reject non-positive `--wait-interval` and `--block-viewer.global.sync-block-interval`/`--block-viewer.global.sync-block-timeout` values, and negative `--compact.cleanup-interval`, `--compact.progress-interval` and `--consistency-delay` values, at startup instead of panicking in `time.NewTicker` or silently disabling the background loops.
+
 ### Changed
 
 ## [v0.43.0-rc.0](https://github.com/thanos-io/thanos/tree/release-0.43) - 2026 12 26 (in progress)

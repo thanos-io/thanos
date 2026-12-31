@@ -177,6 +177,10 @@ func runCompact(
 	conf compactConfig,
 	flagsMap map[string]string,
 ) (rerr error) {
+	if err := conf.validate(); err != nil {
+		return err
+	}
+
 	deleteDelay := time.Duration(conf.deleteDelay)
 	compactMetrics := newCompactMetrics(reg, deleteDelay)
 	downsampleMetrics := newDownsampleMetrics(reg)
@@ -747,6 +751,31 @@ type compactConfig struct {
 	progressCalculateInterval                      time.Duration
 	filterConf                                     *store.FilterConfig
 	disableAdminOperations                         bool
+}
+
+// validate rejects interval values that would panic in time.NewTicker via
+// runutil.Repeat, silently disable a background loop, or make the compactor
+// process blocks before they can be fully uploaded.
+func (cc *compactConfig) validate() error {
+	if cc.wait && cc.waitInterval <= 0 {
+		return errors.Errorf("--wait-interval must be positive when --wait is enabled, got %v", cc.waitInterval)
+	}
+	if !cc.disableWeb && cc.blockViewerSyncBlockInterval <= 0 {
+		return errors.Errorf("--block-viewer.global.sync-block-interval must be positive, got %v", cc.blockViewerSyncBlockInterval)
+	}
+	if !cc.disableWeb && cc.blockViewerSyncBlockTimeout <= 0 {
+		return errors.Errorf("--block-viewer.global.sync-block-timeout must be positive, got %v", cc.blockViewerSyncBlockTimeout)
+	}
+	if cc.cleanupBlocksInterval < 0 {
+		return errors.Errorf("--compact.cleanup-interval must not be negative, got %v", cc.cleanupBlocksInterval)
+	}
+	if cc.progressCalculateInterval < 0 {
+		return errors.Errorf("--compact.progress-interval must not be negative, got %v", cc.progressCalculateInterval)
+	}
+	if cc.consistencyDelay < 0 {
+		return errors.Errorf("--consistency-delay must not be negative, got %v", cc.consistencyDelay)
+	}
+	return nil
 }
 
 func (cc *compactConfig) registerFlag(cmd extkingpin.FlagClause) {
