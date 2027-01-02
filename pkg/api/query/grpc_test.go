@@ -439,3 +439,77 @@ func (s *resolutionCapturingStore) Series(req *storepb.SeriesRequest, _ storepb.
 	s.capturedMaxResolution = req.MaxResolutionWindow
 	return nil
 }
+
+// planCapturingQueryCreator records the planOrQuery it receives so tests can
+// assert that a decoded query plan is forwarded to the engine.
+type planCapturingQueryCreator struct {
+	lastPlan logicalplan.Node
+}
+
+func (qs *planCapturingQueryCreator) makeInstantQuery(
+	_ context.Context,
+	_ PromqlEngineType,
+	_ storage.Queryable,
+	_ api.RemoteEndpoints,
+	qry planOrQuery,
+	_ *engine.QueryOpts,
+	_ time.Time,
+) (promql.Query, error) {
+	qs.lastPlan = qry.plan
+	return queryStub{}, nil
+}
+
+func (qs *planCapturingQueryCreator) makeRangeQuery(
+	_ context.Context,
+	_ PromqlEngineType,
+	_ storage.Queryable,
+	_ api.RemoteEndpoints,
+	qry planOrQuery,
+	_ *engine.QueryOpts,
+	_ time.Time,
+	_ time.Time,
+	_ time.Duration,
+) (promql.Query, error) {
+	qs.lastPlan = qry.plan
+	return queryStub{}, nil
+}
+
+func TestGRPCQueryAPIForwardsQueryPlan(t *testing.T) {
+	logger := log.NewNopLogger()
+	reg := prometheus.NewRegistry()
+	proxy := store.NewProxyStore(logger, reg, func() []store.Client { return nil }, component.Store, labels.EmptyLabels(), 1*time.Minute, store.LazyRetrieval)
+	queryableCreator := query.NewQueryableCreator(logger, reg, proxy, 1, 1*time.Minute, dedup.AlgorithmPenalty, 1)
+	remoteEndpointsCreator := query.NewRemoteEndpointsCreator(logger, func() []query.Client { return nil }, nil, 1*time.Minute, true, true)
+	lookbackDeltaFunc := func(i int64) time.Duration { return 5 * time.Minute }
+
+	expr, err := extpromql.ParseExpr("metric")
+	testutil.Ok(t, err)
+	lplan, err := logicalplan.NewFromAST(expr, &equery.Options{}, logicalplan.PlanOptions{})
+	testutil.Ok(t, err)
+	planBytes, err := logicalplan.Marshal(lplan.Root())
+	testutil.Ok(t, err)
+
+	creator := &planCapturingQueryCreator{}
+	grpcAPI := NewGRPCAPI(time.Now, nil, queryableCreator, remoteEndpointsCreator, creator, querypb.EngineType_thanos, lookbackDeltaFunc, 0)
+
+	instantRequest := &querypb.QueryRequest{
+		Query:                 "metric",
+		TimeoutSeconds:        60,
+		EnablePartialResponse: true,
+		QueryPlan:             &querypb.QueryPlan{Encoding: &querypb.QueryPlan_Json{Json: planBytes}},
+	}
+	testutil.Ok(t, grpcAPI.Query(instantRequest, newQueryServer(context.Background())))
+	testutil.Assert(t, creator.lastPlan != nil, "decoded query plan was not forwarded to the instant engine")
+
+	creator.lastPlan = nil
+	rangeRequest := &querypb.QueryRangeRequest{
+		Query:                 "metric",
+		StartTimeSeconds:      0,
+		IntervalSeconds:       10,
+		EndTimeSeconds:        300,
+		EnablePartialResponse: true,
+		QueryPlan:             &querypb.QueryPlan{Encoding: &querypb.QueryPlan_Json{Json: planBytes}},
+	}
+	testutil.Ok(t, grpcAPI.QueryRange(rangeRequest, newQueryRangeServer(context.Background())))
+	testutil.Assert(t, creator.lastPlan != nil, "decoded query plan was not forwarded to the range engine")
+}

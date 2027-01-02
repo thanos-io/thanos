@@ -394,7 +394,7 @@ func (g *GRPCAPI) getInstantQueryForEngine(
 	}
 
 	var qry planOrQuery
-	if plan, err := logicalplan.Unmarshal(request.QueryPlan.GetJson()); err != nil {
+	if plan, err := logicalplan.Unmarshal(request.QueryPlan.GetJson()); err == nil {
 		qry = planOrQuery{plan: plan, query: request.Query}
 	} else {
 		qry = planOrQuery{query: request.Query}
@@ -437,7 +437,7 @@ func (g *GRPCAPI) getRangeQueryForEngine(
 	}
 
 	var qry planOrQuery
-	if plan, err := logicalplan.Unmarshal(request.QueryPlan.GetJson()); err != nil {
+	if plan, err := logicalplan.Unmarshal(request.QueryPlan.GetJson()); err == nil {
 		qry = planOrQuery{plan: plan, query: request.Query}
 	} else {
 		qry = planOrQuery{query: request.Query}
